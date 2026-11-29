@@ -21,7 +21,7 @@
   },
   "dependencies": {
     "@andyfooblah/voice-common": "^0.16.1",
-    "@google/genai": "^2.32.0",
+    "@google/genai": "^3.0.0",
     "firebase": "^13.4.0",
     "nl2time": "^0.5.0",
     "react": "^19.3.1",
@@ -29,7 +29,7 @@
     "recharts": "^3.11.0"
   },
   "devDependencies": {
-    "@eslint/js": "^9.0.0",
+    "@eslint/js": "^10.0.1",
     "@langchain/google-genai": "^2.3.6",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^22.14.0",
@@ -52,6 +52,9 @@
     "vitest": "^5.1.1"
   },
   "overrides": {
+    "@andyfooblah/voice-common": {
+      "@google/genai": "$@google/genai"
+    },
     "@typescript-eslint/eslint-plugin": {
       "typescript": "$typescript"
     },
