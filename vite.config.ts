@@ -51,7 +51,6 @@ export default defineConfig({
         // Split the big vendor libs into their own cacheable chunks.
         // Browser can fetch them in parallel and re-uses cached copies
         // across deploys that only touch app code.
-        // (Function form: Vite 8's Rolldown rejects the object form.)
         manualChunks(id: string) {
           if (!id.includes('node_modules')) return undefined;
           if (/node_modules\/(react|react-dom)\//.test(id)) return 'react';
