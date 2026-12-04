@@ -103,3 +103,4 @@ issue timestamps.
 - 2026-11-29T19:48Z [step] deps-fixer: merge conflicts in package-lock.json and JOURNAL.md after main moved on; kept both journal entries, took main's lockfile and re-installed @vitejs/plugin-react ^6.1.2 on it; no code changes needed (PR #28).
 - 2026-11-29T19:55Z [step] deps-fixer: only JOURNAL.md conflicted with main (merged keeping all entries); functions typescript 7.0.2 kept, no code change; npm ci and tsc --noEmit re-run in functions (PR #30).
 - 2026-11-30T14:13Z [step] deps-fixer: package.json/package-lock.json conflicted with main; kept @types/node ^26.6.6 and main's @types/react ^19.3.2, regenerated lockfile from main's; CI commands pass (PR #71).
+- 2026-12-04T21:38Z [step] deps-fixer: ws 8.21.0 -> 8.23.1 and cross-spawn 7.0.6 -> 7.1.2 (npm override, eslint's only dep) in root lockfile; websocket-driver 0.7.5 -> 0.8.3 in functions lockfile; CI commands pass.
