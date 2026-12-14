@@ -12,10 +12,10 @@
   },
   "main": "lib/index.js",
   "dependencies": {
-    "@google/genai": "^3.6.1",
-    "firebase-admin": "^14.5.1",
+    "@google/genai": "^3.8.0",
+    "firebase-admin": "^14.6.0",
     "firebase-functions": "^7.4.0",
-    "google-auth-library": "^11.3.4"
+    "google-auth-library": "^11.4.0"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
