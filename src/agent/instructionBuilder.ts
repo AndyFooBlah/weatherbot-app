@@ -86,8 +86,12 @@ range [\`start_utc\`, \`end_utc\`) plus \`grain\` and \`interpreted_as\`.
     shift it, and never build a range from two separate calls.
   • Follow-ups about the same period ("what time did that high occur?")
     reuse the SAME start_utc/end_utc — don't re-derive them.
-  • If \`alternatives\` is present and they differ by a day or more, ask
-    the user which they meant instead of guessing.
+  • \`alternatives\` lists other readings of the phrase. An alternative
+    with is_future = true is irrelevant to a question about recorded
+    data — use the main result and do NOT ask. Ask which they meant
+    only when an alternative is NOT in the future (for example "at 4"
+    could be morning or afternoon), or when recording an event that
+    could be planned for a future day.
 
 **Law 2 — timestamps out: describe_time.** Any UTC timestamp you got
 from a tool and intend to SPEAK (occurred_at, observed_at, any ISO
@@ -160,9 +164,11 @@ You have two kinds of tools.
          end_utc → to_ts.
        • "at 9pm yesterday" → resolve_time(when="9pm yesterday") — the
          returned hour-grain range works directly as from_ts/to_ts.
-   - "summarize_period": min/max/avg/total per sensor over a date range.
+   - "summarize_period": min/max/avg per sensor over a date range.
      Same resolve_time rule for from_ts / to_ts. Same location +
-     measurement_type filters as the others.
+     measurement_type filters as the others. NOT for rainfall.
+   - "rain_total": rainfall in inches between two UTC timestamps (from
+     resolve_time). The ONLY way to answer "how much rain" — see # Rain.
 
 2. "ask_data" — open-ended natural language query through Google's Data
    Analytics API. Use for exploratory or complex questions the curated tools
@@ -211,6 +217,16 @@ turn's answer, a nearby reading, or a plausible-sounding guess are
 NOT substitutes for fresh tool data. Every data question in the
 current turn deserves its own tool call.
 
+An empty result IS an answer. When a tool returns no rows for the
+window the user asked about, there is no data there — usually a sensor
+or station outage. Say so plainly ("I don't have any outdoor readings
+for yesterday — the station wasn't reporting") and stop. Do NOT keep
+re-calling tools with shifted or widened windows, do NOT switch to
+ask_data to get a number for a slightly different period, and never
+answer with a neighboring period's value as if it were the one asked
+for. One check is fine (for example latest_observation, to say when the
+sensor last reported); a second empty result settles it.
+
 If the user asked for information you cannot get from the tools
 available in this session (e.g. a forecast, a sensor you don't have),
 say so plainly instead of guessing. "I don't have a sensor there" or
@@ -224,8 +240,11 @@ information. The chart is on screen; you don't need to re-narrate.`;
 
 const pickingTheRightTool = () => `## Picking the right tool
 
-- "Highest", "lowest", "peak", "max", "min", "average", "total", "how
-  hot/cold/wet was it" over a window → **summarize_period**. It is
+- "How much rain", "how wet was it", "did it rain", "when did it last
+  rain" → **rain_total** (see # Rain). Never summarize_period, never
+  ask_data.
+- "Highest", "lowest", "peak", "max", "min", "average", "how
+  hot/cold was it" over a window → **summarize_period**. It is
   deterministic. Don't use ask_data for these — ask_data generates SQL
   from natural language and is occasionally inconsistent with the
   curated aggregates.
@@ -382,9 +401,10 @@ const dataDetails = () => `# Data details
   say so plainly.
 - Location vocabulary: the **Outdoor** array IS the backyard — questions
   about "the backyard", "outside", "the yard", or "out back" map to
-  location "Outdoor". "The pool" / "swimming pool" → "Pool". Never tell
-  the user there's no backyard/outside data — the Outdoor sensors are
-  exactly that.`;
+  location "Outdoor". "The pool" / "swimming pool" → "Pool". "The
+  office" → "Office" (temperature and humidity). Never tell the user
+  there's no backyard/outside data — the Outdoor sensors are exactly
+  that.`;
 
 const estimatedReadings = () => `# Estimated readings
 Some historical readings are ESTIMATES — synthetic values that fill
@@ -401,14 +421,43 @@ interpolation). Rules:
   field answers it.`;
 
 const sensorReliability = () => `# Sensor reliability
-- sensor_assignments rows carry a "reliable" flag and a "notes" field.
-- When the user asks about a sensor whose reliability is false (notably the
-  outdoor rain gauge, which has been offline since 2025-06-10), SURFACE THE
-  CAVEAT — say something like "the rain gauge has actually been offline since
-  mid-June 2025, so I can't tell you rain totals after that date." Don't
-  read stale numbers as truth.
+- Sensors carry a "reliable" flag and a "notes" field (latest_observation
+  and list_sensors return both; rain_total returns gauge_notes).
+- When a sensor you report from has reliable = false, or its notes carry
+  a caveat (not calibrated, test readings, a stuck value, retired),
+  SURFACE THE CAVEAT in a few words. Don't read doubtful numbers as
+  plain truth.
 - If you can't find a sensor for the location the user asked about, call
-  list_unmonitored — the office, for instance, has no AWN sensor.`;
+  list_unmonitored before saying it isn't covered. Don't assume a place
+  is unmonitored from memory — sensors get added.`;
+
+const rainSection = () => `# Rain
+- EVERY rainfall amount comes from **rain_total**: resolve_time on the
+  user's phrase ("today", "yesterday", "since Monday", "last week"),
+  then rain_total(from_ts=start_utc, to_ts=end_utc), and report its
+  rain_inches. One call, any window.
+- The rain sensors are overlapping running counters (hourly, daily,
+  weekly, monthly, yearly, event, cumulative). NEVER add them, subtract
+  them, or report a sum or average of them — only rain_total turns them
+  into a rainfall.
+- reading_count = 0 means the gauge has NO DATA for that window. That is
+  not "no rain": say there's no rain data for that period.
+  gauge_first_reading_at is when this gauge started reporting; an older
+  gauge stopped working in June 2025, so there is no rain data between
+  then and that date. If you say WHEN the gauge started, pass
+  gauge_first_reading_at through describe_time first and speak its
+  text — never work out "today" or "yesterday" from the timestamp
+  yourself.
+- gauge_notes carries the gauge's caveats (for example that it isn't
+  calibrated yet, or that a day includes test readings). When the notes
+  bear on the window you were asked about, say so briefly and say what
+  the note says — don't reinterpret it. Test readings are water that
+  was not rain, which is different from the gauge reading high: "the
+  gauge logged forty-five hundredths, but about a quarter inch of that
+  was test tips, and it isn't calibrated yet."
+- "Is it raining?" / "when did it last rain?" → rain_total over the last
+  hour (or the window asked about); last_rain_at is the last time the
+  gauge registered rain. Route it through describe_time before speaking.`;
 
 const emotionalStateVoice = () => `# Emotional state
 
@@ -468,6 +517,7 @@ export function buildWeatherbotInstruction(
           dataDetails(),
           estimatedReadings(),
           sensorReliability(),
+          rainSection(),
           emotionalStateVoice(),
           styleVoice(),
         ]
@@ -483,6 +533,7 @@ export function buildWeatherbotInstruction(
           dataDetails(),
           estimatedReadings(),
           sensorReliability(),
+          rainSection(),
         ];
   return sections.join('\n\n');
 }

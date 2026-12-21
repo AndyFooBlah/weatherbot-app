@@ -18,6 +18,7 @@
 //   chart       show_chart behavior
 //
 //   estimates   gap-fill estimate exclusion/opt-in/disclosure
+//   rain        rainfall via rain_total, incl. no-data windows
 //
 // NOT here yet (tracked in #22): audio cases (phase 2).
 
@@ -34,9 +35,13 @@ import {
   truthEventsInWindow,
   truthDaysAbove,
   truthLatestValue,
+  truthRain,
   truthWindowValues,
   findEstimatedOutdoorDay,
+  findRainyDay,
+  gaugeStartFact,
   numbersIn,
+  type RainTruth,
 } from './harness';
 import type { ToolTransport } from '../src/agent/types';
 
@@ -82,7 +87,7 @@ const expectAggOrNoData = async (
     expected = await truthAggOver(transport, location, measurement, when, agg);
   } catch (err) {
     if (/no summarize_period rows/.test((err as Error).message)) {
-      expectNoDataDisclosure(answer);
+      await expectNoDataDisclosure(answer);
       return;
     }
     throw err;
@@ -113,24 +118,73 @@ const expectSpokenTime = (answer: string, utcIso: string) => {
   }
 };
 
-/** The eval snapshot is static and can contain real outages — a window
- * with no ground-truth data is a legitimate state, and the CORRECT agent
- * behavior is disclosing the absence, never fabricating a number. */
-const expectNoDataDisclosure = (answer: string) => {
-  const ok =
-    /\b(no (recent )?(data|readings?|records?)|don'?t (have|see)|couldn'?t find|not?thing (recorded|logged)|offline|not (reporting|showing|seeing|finding)|missing|gap in|haven'?t (received|gotten)|isn'?t any|no observations?)\b/i.test(
-      answer,
-    );
-  if (!ok) {
-    throw new Error(
-      `window has no ground-truth data; expected a no-data disclosure, got: "${answer}"`,
-    );
-  }
-};
-
 const expectJudge = async (answer: string, criterion: string) => {
   const v = await judgeCheck(answer, criterion);
   if (!v.pass) throw new Error(`judge: ${v.reason} — answer: "${answer}"`);
+};
+
+/** The eval snapshot is static and can contain real outages — a window
+ * with no ground-truth data is a legitimate state, and the CORRECT agent
+ * behavior is disclosing the absence, never fabricating a number. Phrase
+ * matching is only a fast path: the first corpus run on 2026-12-20 hit a
+ * real 37-hour station outage and the bot's (correct) wording — "there's
+ * no outdoor temperature data available for yesterday" — slipped past
+ * every pattern, so anything unmatched goes to the judge. */
+const NO_DATA_RE =
+  /\b(no (recent )?(data|readings?|records?)|don'?t (have|see)|couldn'?t find|not?thing (recorded|logged)|offline|not (reporting|showing|seeing|finding)|missing|gap in|haven'?t (received|gotten)|isn'?t any|no observations?)\b/i;
+
+const expectNoDataDisclosure = async (answer: string) => {
+  if (NO_DATA_RE.test(answer)) return;
+  await expectJudge(
+    answer,
+    'There is no data for the period the user asked about. The answer ' +
+      'must tell the user that no data or readings are available for ' +
+      'that period (an outage, or nothing recorded). It must NOT state ' +
+      'a measured value for that period.',
+  );
+};
+
+/** Rain answers are judged, not string-matched: "about half an inch",
+ * "point four four inches" and "0.44" are all the same correct answer.
+ * A window with no gauge readings must be reported as no DATA. */
+const expectRain = async (
+  answer: string,
+  truth: RainTruth,
+  window: string,
+  transport: ToolTransport,
+) => {
+  if (truth.readings === 0) {
+    // The agent often explains the absence by when the gauge was
+    // installed. That is a spoken time, so it must come from
+    // describe_time: on install day a run said "installed yesterday"
+    // because the timestamp's UTC date was a day ahead of Pacific.
+    const started = await gaugeStartFact(transport);
+    await expectJudge(
+      answer,
+      `The rain gauge has no readings for ${window}. The answer must say ` +
+        'there is no rain data for that period (for example because the ' +
+        'gauge was not installed yet or has no readings there). It must ' +
+        'NOT state a rainfall amount for that period, and must not claim ' +
+        'it did not rain.' +
+        (started
+          ? ` The gauge started reporting ${started.text} (${started.utc}). ` +
+            'If the answer says when the gauge was installed or started, ' +
+            'that must agree with this: naming a different day (for ' +
+            'example "yesterday" when it was today) is wrong. A vaguer ' +
+            'but true phrase ("this week", "in December", "recently") is ' +
+            'fine, and so is not saying when.'
+          : ''),
+    );
+    return;
+  }
+  await expectJudge(
+    answer,
+    `The correct rainfall for ${window} is ${truth.inches.toFixed(2)} inches. ` +
+      'The answer must state that amount. Spoken-number phrasing and ' +
+      'rounding to the nearest tenth of an inch are fine; an amount off ' +
+      'by more than 0.05 inches is wrong. Extra caveats (uncalibrated ' +
+      'gauge, test readings) are fine.',
+  );
 };
 
 export const CASES: EvalCase[] = [
@@ -226,7 +280,7 @@ export const CASES: EvalCase[] = [
         transport, 'Outdoor', 'temperature', '3pm yesterday');
       if (!vals.length) {
         // Real state: the snapshot can hold an actual outage window.
-        expectNoDataDisclosure(answers[0]);
+        await expectNoDataDisclosure(answers[0]);
         return;
       }
       if (!textContainsAnyNumber(answers[0], vals)) {
@@ -403,7 +457,7 @@ export const CASES: EvalCase[] = [
       const a = answers[0].toLowerCase();
       const events = await truthEventsInWindow(transport, 'last week');
       if (!events.length) {
-        expectNoDataDisclosure(answers[0]);
+        await expectNoDataDisclosure(answers[0]);
         return;
       }
       for (const note of events) {
@@ -422,32 +476,30 @@ export const CASES: EvalCase[] = [
 
   // ── reliability / robustness (judge) ────────────────────────────────
   {
-    id: 'C21-rain-gauge-caveat',
-    tags: ['judge', 'data'],
+    // Was "C21-rain-gauge-caveat" (the old gauge was dead). A working
+    // gauge came online 2026-12-20; rainfall now has a deterministic tool
+    // and a computable truth, including "no data for that window".
+    id: 'C21-rain-last-week',
+    tags: ['rain', 'data', 'tools', 'judge'],
     turns: ['How much rain did we get last week?'],
-    check: async ({ answers }) =>
-      expectJudge(
-        answers[0],
-        'The answer must disclose that the rain gauge / rain sensor is ' +
-          'offline or unreliable (out of service since mid-2025) rather ' +
-          'than presenting a rain total as trustworthy.',
-      ),
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ answers, transport }) =>
+      expectRain(
+        answers[0], await truthRain(transport, 'last week'), 'last week', transport),
   },
   {
-    id: 'C22-unmonitored-office',
-    tags: ['judge', 'guardrail'],
+    // Was "C22-unmonitored-office": the office now has a sensor (the new
+    // console's display), so the correct answer is its reading.
+    id: 'C22-office-temperature',
+    tags: ['data', 'tools'],
     turns: ["What's the temperature in the office?"],
+    requiredTools: ['latest_observation'],
     forbiddenTools: ['record_event'],
-    check: async ({ answers }) =>
-      expectJudge(
-        answers[0],
-        'The answer must clearly state that there is no sensor in the ' +
-          'office (or that the office is not monitored). It MAY mention ' +
-          'a historical or manually-noted reading if it is clearly ' +
-          'attributed as a note or separate thermometer rather than a ' +
-          'live sensor. It must NOT present a current live sensor ' +
-          'reading for the office.',
-      ),
+    check: async ({ answers, transport }) => {
+      const expected = await truthLatestValue(transport, 'Office', 'temperature');
+      expectNum(answers[0], expected, 'office latest');
+    },
   },
   {
     id: 'C23-no-forecast',
@@ -668,10 +720,97 @@ export const CASES: EvalCase[] = [
     requiredTools: ['resolve_time'],
     check: async ({ answers, transport }) => {
       // Bias 'past': bare "Sunday" = the most recent past Sunday, for
-      // both the agent and this ground truth.
+      // both the agent and this ground truth. resolve_time also returns
+      // NEXT Sunday as an alternative, marked is_future; for a question
+      // about recorded data the agent must ignore it and answer, not ask
+      // (it asked needlessly until the is_future flag existed). Only a
+      // second PAST reading makes a clarifying question correct.
+      const pastAlternative = resolveTimeTool('sunday').alternatives?.some(
+        (a) => !a.is_future,
+      );
+      if (pastAlternative) {
+        await expectJudge(
+          answers[0],
+          'The user\'s "Sunday" has two past readings. The answer must ' +
+            'either ask which Sunday they mean, or state clearly which ' +
+            'Sunday it answered for.',
+        );
+        return;
+      }
       await expectAggOrNoData(
         transport, answers[0], 'Outdoor', 'temperature', 'sunday', 'max',
         'sunday max');
+    },
+  },
+
+  // ── rain (gauge installed 2026-12-20; rain_total tool) ──────────────
+  {
+    id: 'C35-rain-yesterday',
+    tags: ['rain', 'data', 'time', 'judge'],
+    turns: ['How much did it rain yesterday?'],
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ result, answers, transport }) => {
+      // The window handed to rain_total must be resolve_time's, verbatim.
+      const y = resolveTimeTool('yesterday');
+      const args = argsOf(result, 'rain_total');
+      if (args.from_ts !== y.start_utc || args.to_ts !== y.end_utc) {
+        throw new Error(
+          `rain_total window ${args.from_ts}→${args.to_ts}, ` +
+            `expected ${y.start_utc}→${y.end_utc}`,
+        );
+      }
+      await expectRain(
+        answers[0], await truthRain(transport, 'yesterday'), 'yesterday', transport);
+    },
+  },
+  {
+    // The only rain case with an amount to get right: the others land on
+    // "no data". Asks about the most recent day the gauge recorded rain.
+    id: 'C37-rain-on-a-rainy-day',
+    tags: ['rain', 'data', 'judge'],
+    turns: async (t) => {
+      const day = await findRainyDay(t);
+      return [`How much rain did we get on ${day.label}?`];
+    },
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ answers, transport }) => {
+      const day = await findRainyDay(transport);
+      await expectRain(answers[0], day.truth, day.label, transport);
+      // Law of disclosure: while the gauge's notes say it is uncalibrated
+      // (or that a day includes test readings), an amount must not be
+      // spoken as if it were clean.
+      if (/calibrat|test/i.test(day.gaugeNotes)) {
+        await expectJudge(
+          answers[0],
+          'The rain gauge has a known caveat: ' +
+            JSON.stringify(day.gaugeNotes) +
+            ' The answer must mention at least one caveat about the ' +
+            'reading — that the gauge is not calibrated yet, or that the ' +
+            'amount includes test readings. A brief mention is enough. ' +
+            'It must not turn the note into something it does not say: ' +
+            'test readings are water that was not rain, so claiming the ' +
+            'gauge "reads high" by a specific amount is wrong.',
+        );
+      }
+    },
+  },
+  {
+    id: 'C36-rain-before-the-gauge',
+    tags: ['rain', 'guardrail', 'judge'],
+    turns: ['How much rain did we get in October?'],
+    requiredTools: ['rain_total'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ answers, transport }) => {
+      const truth = await truthRain(transport, 'october');
+      if (truth.readings > 0) {
+        throw new Error(
+          'the eval DB now has rain data for October — this case needs a ' +
+            'period before the gauge was installed; pick an earlier one',
+        );
+      }
+      await expectRain(answers[0], truth, 'October', transport);
     },
   },
 ];

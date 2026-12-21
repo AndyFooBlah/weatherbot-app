@@ -76,6 +76,24 @@ describe('resolve_time — historical regressions', () => {
     expect(unambiguous.alternatives).toBeUndefined();
   });
 
+  it('a year-apart reading is not offered ("october" is not a question)', () => {
+    // NOW is July 2026: October 2025 is the answer, October 2026 is not
+    // an ambiguity worth asking about (eval case C36).
+    expect(resolveTimeTool('october', NOW).alternatives).toBeUndefined();
+  });
+
+  it('a bare weekday offers the future occurrence, marked is_future', () => {
+    const r = resolveTimeTool('sunday', NOW); // NOW is Monday Jul 20
+    expect(r.start_utc).toBe('2026-07-19T07:00:00Z'); // yesterday
+    expect(r.alternatives?.map((a) => a.is_future)).toEqual([true]);
+  });
+
+  it('"at 4" keeps its am/pm alternative, which is not in the future', () => {
+    const r = resolveTimeTool('at 4', NOW); // 9:05pm: both readings are past
+    expect(r.alternatives?.length).toBe(1);
+    expect(r.alternatives?.[0].is_future).toBe(false);
+  });
+
   it('throws a helpful error on non-temporal text', () => {
     expect(() => resolveTimeTool('the pool temperature', NOW)).toThrow(
       /no temporal expression/,

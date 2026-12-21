@@ -135,7 +135,7 @@ export function textContainsNumber(text: string, value: number): boolean {
 
 // ─── Ground truth via direct tool calls ─────────────────────────────────
 
-import { resolveTimeTool } from '../src/agent/nl2timeTools';
+import { describeTimeTool, resolveTimeTool } from '../src/agent/nl2timeTools';
 import type { ToolTransport } from '../src/agent/types';
 
 function rowsOf(resultText: string): Array<Record<string, unknown>> {
@@ -491,6 +491,72 @@ export async function findEstimatedOutdoorDay(
   );
 }
 
+/** When the current gauge started reporting, as the agent should speak
+ * it: rain_total's gauge_first_reading_at through describe_time. Used to
+ * catch the agent working out "installed yesterday" by itself. */
+export async function gaugeStartFact(
+  transport: ToolTransport,
+): Promise<{ utc: string; text: string } | null> {
+  const now = Date.now();
+  const rows = await callRows(transport, 'rain_total', {
+    from_ts: new Date(now - 3_600_000).toISOString(),
+    to_ts: new Date(now).toISOString(),
+  });
+  const first = rows[0]?.gauge_first_reading_at;
+  if (!first) return null;
+  const utc = new Date(String(first)).toISOString();
+  return { utc, text: describeTimeTool(utc)[0].text };
+}
+
+export interface RainyDay {
+  label: string;
+  truth: RainTruth;
+  /** The gauge's own notes (calibration, test readings), from
+   * list_sensors — not from the rain_total tool under test. */
+  gaugeNotes: string;
+}
+
+let cachedRainyDay: RainyDay | null = null;
+
+/** Find the most recent local day on which the gauge recorded at least
+ * 0.05 in, probing day labels today → 35 days back with truthRain. The
+ * rain cases were all "no data" paths until this existed: nothing
+ * checked that a real amount is reported correctly. */
+export async function findRainyDay(
+  transport: ToolTransport,
+): Promise<RainyDay> {
+  if (cachedRainyDay) return cachedRainyDay;
+  const sensors = await callRows(transport, 'list_sensors', {
+    location_query: 'Outdoor',
+    measurement_type: 'rain_total',
+  });
+  const gauge = sensors.find(
+    (r) =>
+      String(r.physical_location) === 'Outdoor' &&
+      /rain \(cumulative\)$/.test(String(r.display_name)),
+  );
+  for (let back = 0; back <= 35; back++) {
+    const d = new Date(Date.now() - back * 86_400_000);
+    const label = d.toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+    });
+    const truth = await truthRain(transport, label);
+    if (truth.inches >= 0.05) {
+      cachedRainyDay = {
+        label,
+        truth,
+        gaugeNotes: String(gauge?.notes ?? ''),
+      };
+      return cachedRainyDay;
+    }
+  }
+  throw new Error(
+    'no day with recorded rain in the last 35 days of the eval DB — ' +
+      're-seed it from prod (weatherbot/infra/07-seed-eval-db.sh)',
+  );
+}
+
 /** Ground truth: count of distinct LOCAL calendar days in a window where
  * any reading exceeded `threshold`. Used for "how many days above X"
  * cases (ask_data territory — this is the deterministic cross-check). */
@@ -528,4 +594,65 @@ export async function truthDaysAbove(
  * for "must not exceed the true maximum" style checks. */
 export function numbersIn(text: string): number[] {
   return [...text.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+}
+
+// ─── Rain ground truth (independent of the rain_total tool) ─────────────
+
+export interface RainTruth {
+  /** Rainfall in the window, inches, rounded to the gauge's 0.01 step. */
+  inches: number;
+  /** Gauge readings inside the window; 0 means no data, not no rain. */
+  readings: number;
+}
+
+/**
+ * Rainfall over a natural-language window, computed in the harness from
+ * the raw cumulative-counter series (observations_in_range) as the sum of
+ * positive increments — the same definition as the rain_total tool, but
+ * implemented separately so the tool's SQL is checked, not echoed.
+ */
+export async function truthRain(
+  transport: ToolTransport,
+  when: string,
+): Promise<RainTruth> {
+  const range = resolveTimeTool(when);
+  const sensors = await callRows(transport, 'list_sensors', {
+    location_query: 'Outdoor',
+    measurement_type: 'rain_total',
+  });
+  const cumulative = sensors.find(
+    (r) =>
+      String(r.physical_location) === 'Outdoor' &&
+      /rain \(cumulative\)$/.test(String(r.display_name)),
+  );
+  if (!cumulative) {
+    throw new Error(
+      'no cumulative rain sensor at Outdoor in the eval DB — re-seed it ' +
+        '(weatherbot/infra/07-seed-eval-db.sh)',
+    );
+  }
+  const start = Date.parse(range.start_utc);
+  const rows = await callRows(transport, 'observations_in_range', {
+    sensor_id: cumulative.sensor_id,
+    // 30 minutes early so the first in-window reading has a predecessor.
+    from_ts: new Date(start - 30 * 60_000).toISOString(),
+    to_ts: range.end_utc,
+    row_limit: 5000,
+  });
+  rows.sort(
+    (a, b) =>
+      Date.parse(String(a.observed_at)) - Date.parse(String(b.observed_at)),
+  );
+  let inches = 0;
+  let readings = 0;
+  let prev: number | null = null;
+  for (const row of rows) {
+    const v = Number(row.value);
+    if (Date.parse(String(row.observed_at)) >= start) {
+      readings += 1;
+      if (prev !== null && v - prev > 0) inches += v - prev;
+    }
+    prev = v;
+  }
+  return { inches: Math.round(inches * 100) / 100, readings };
 }

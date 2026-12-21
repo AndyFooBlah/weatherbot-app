@@ -79,7 +79,7 @@ export function resolveTimeTool(
   end_utc: string;
   grain: string;
   interpreted_as: string;
-  alternatives?: ResolvedRange[];
+  alternatives?: Array<ResolvedRange & { is_future: boolean }>;
 } {
   const ctx = makeContext(now);
   const { matches } = parse(when, ctx);
@@ -112,12 +112,32 @@ export function resolveTimeTool(
   };
 
   const primary = toRange(candidates[0]);
+  // Alternatives are offered so the agent can ask "which did you mean?".
+  // That is right for close calls ("Sunday" said on a Sunday, "at 4"), and
+  // wrong for an underspecified date whose other reading is a year away:
+  // "in October", said in December, means the October just past, and
+  // asking "this year or last year?" is a needless question (eval case
+  // C36). Readings more than half a year from the primary are dropped.
+  const HALF_YEAR_MS = 183 * 86_400_000;
   const alternatives = candidates
     .slice(1, 3)
     .map(toRange)
     .filter(
       (a) => a.start_utc !== primary.start_utc || a.end_utc !== primary.end_utc,
-    );
+    )
+    .filter(
+      (a) =>
+        Math.abs(Date.parse(a.start_utc) - Date.parse(primary.start_utc)) <
+        HALF_YEAR_MS,
+    )
+    // Every bare weekday resolves in both directions ("Sunday" = last
+    // Sunday, or next Sunday). For a question about recorded data the
+    // future reading can never be the answer, but deciding that needs a
+    // date comparison, which the model must not do — so say it here.
+    .map((a) => ({
+      ...a,
+      is_future: Date.parse(a.start_utc) >= (now ?? new Date()).getTime(),
+    }));
 
   return alternatives.length ? { ...primary, alternatives } : primary;
 }
