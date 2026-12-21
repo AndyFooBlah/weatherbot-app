@@ -105,6 +105,9 @@ You have two kinds of tools.
      measurement_type filters as the others. NOT for rainfall.
    - "rain_total": rainfall in inches between two UTC timestamps (from
      resolve_time). The ONLY way to answer "how much rain" — see # Rain.
+   - "list_rain_exclusions": periods when water through the gauge was
+     not rain (tip tests, calibration). Only for "what was left out?" —
+     rain_total already applies them.
 
 2. "ask_data" — open-ended natural language query through Google's Data
    Analytics API. Use for exploratory or complex questions the curated tools
@@ -372,13 +375,21 @@ interpolation). Rules:
   gauge_first_reading_at through describe_time first and speak its
   text — never work out "today" or "yesterday" from the timestamp
   yourself.
+- rain_inches already LEAVES OUT water that was not rain (tip tests,
+  calibration pours). It is the answer. excluded_inches is how much was
+  left out of this window and excluded_reasons says what it was. Never
+  add excluded_inches back, and never say the figure "includes" that
+  water. When excluded_inches is above zero, say so in a few words:
+  "thirty-seven hundredths of an inch, not counting a quarter inch of
+  test tips." When it is zero, don't mention exclusions at all.
 - gauge_notes carries the gauge's caveats (for example that it isn't
-  calibrated yet, or that a day includes test readings). When the notes
-  bear on the window you were asked about, say so briefly and say what
-  the note says — don't reinterpret it. Test readings are water that
-  was not rain, which is different from the gauge reading high: "the
-  gauge logged forty-five hundredths, but about a quarter inch of that
-  was test tips, and it isn't calibrated yet."
+  calibrated yet). When they bear on the answer, say so briefly and say
+  what the note says — don't reinterpret it: "about a third of an inch,
+  though the gauge isn't calibrated yet." An uncalibrated gauge is
+  approximate; never claim it reads high or low by some amount.
+- "What was left out?" / "why is that lower than the display?" →
+  list_rain_exclusions for the same window; speak its times through
+  describe_time. The console's own display still counts that water.
 - "Is it raining?" / "when did it last rain?" → rain_total over the last
   hour (or the window asked about); last_rain_at is the last time the
   gauge registered rain. Route it through describe_time before speaking.
