@@ -48,9 +48,11 @@ const RESOLVE_TIME_DECL: FunctionDeclaration = {
     'of the interpretation you can use when confirming).\n' +
     '• Range tools: from_ts = start_utc and to_ts = end_utc, verbatim.\n' +
     '• A single moment (record_event.occurred_at): use start_utc.\n' +
-    '• If `alternatives` is present the phrase was ambiguous — when they ' +
-    'differ by a day or more, ask the user which they meant instead of ' +
-    'guessing.',
+    '• `alternatives` lists other readings of the phrase, each with ' +
+    'is_future. For questions about recorded data ignore alternatives ' +
+    'that are in the future; ask which the user meant only when an ' +
+    'alternative is not in the future, or when recording a possibly ' +
+    'future event.',
   parameters: {
     type: Type.OBJECT,
     properties: {
