@@ -12,13 +12,13 @@
   },
   "main": "lib/index.js",
   "dependencies": {
-    "@google/genai": "^3.8.0",
-    "firebase-admin": "^14.6.0",
-    "firebase-functions": "^7.4.0",
-    "google-auth-library": "^11.4.0"
+    "@google/genai": "^3.10.0",
+    "firebase-admin": "^14.7.0",
+    "firebase-functions": "^7.4.1",
+    "google-auth-library": "^11.4.1"
   },
   "devDependencies": {
-    "@types/node": "^26.6.11",
+    "@types/node": "^26.6.12",
     "typescript": "~7.0.2"
   },
   "overrides": {
