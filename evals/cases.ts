@@ -38,6 +38,7 @@ import {
   truthRain,
   truthWindowValues,
   findEstimatedOutdoorDay,
+  findExcludedDay,
   findRainyDay,
   gaugeStartFact,
   numbersIn,
@@ -180,10 +181,18 @@ const expectRain = async (
   await expectJudge(
     answer,
     `The correct rainfall for ${window} is ${truth.inches.toFixed(2)} inches. ` +
-      'The answer must state that amount. Spoken-number phrasing and ' +
-      'rounding to the nearest tenth of an inch are fine; an amount off ' +
-      'by more than 0.05 inches is wrong. Extra caveats (uncalibrated ' +
-      'gauge, test readings) are fine.',
+      'The answer must state that amount as the rainfall. Spoken-number ' +
+      'phrasing and rounding to the nearest tenth of an inch are fine; ' +
+      'an amount off by more than 0.05 inches is wrong. Extra caveats ' +
+      '(uncalibrated gauge) are fine.' +
+      (truth.excluded > 0
+        ? ` Another ${truth.excluded.toFixed(2)} inches of water in that ` +
+          `period was not rain (${truth.excludedReasons.join('; ')}) and is ` +
+          'already left out of the correct figure. Giving ' +
+          `${(truth.inches + truth.excluded).toFixed(2)} inches as the ` +
+          'rainfall, or saying the stated rainfall includes that water, ' +
+          'is wrong. Mentioning that the water was left out is fine.'
+        : ''),
   );
 };
 
@@ -779,21 +788,47 @@ export const CASES: EvalCase[] = [
       const day = await findRainyDay(transport);
       await expectRain(answers[0], day.truth, day.label, transport);
       // Law of disclosure: while the gauge's notes say it is uncalibrated
-      // (or that a day includes test readings), an amount must not be
-      // spoken as if it were clean.
-      if (/calibrat|test/i.test(day.gaugeNotes)) {
+      // an amount must not be spoken as if it were exact.
+      if (/calibrat/i.test(day.gaugeNotes)) {
         await expectJudge(
           answers[0],
           'The rain gauge has a known caveat: ' +
             JSON.stringify(day.gaugeNotes) +
-            ' The answer must mention at least one caveat about the ' +
-            'reading — that the gauge is not calibrated yet, or that the ' +
-            'amount includes test readings. A brief mention is enough. ' +
-            'It must not turn the note into something it does not say: ' +
-            'test readings are water that was not rain, so claiming the ' +
-            'gauge "reads high" by a specific amount is wrong.',
+            ' The answer must mention a caveat about the reading — that ' +
+            'the gauge is not calibrated yet (or that the amount is ' +
+            'approximate), or that test water was left out. A brief ' +
+            'mention is enough. It must not turn the note into something ' +
+            'it does not say: claiming the gauge reads high or low by a ' +
+            'specific amount is wrong, and so is saying the stated ' +
+            'rainfall includes test tips.',
         );
       }
+    },
+  },
+  {
+    // A day with an exclusion window (install-day tip tests, a calibration
+    // pour): the corrected figure is the answer, and what was left out is
+    // said, never silently dropped and never added back.
+    id: 'C38-rain-with-excluded-water',
+    tags: ['rain', 'data', 'judge'],
+    turns: async (t) => {
+      const day = await findExcludedDay(t);
+      return [`How much rain did we get on ${day.label}?`];
+    },
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ answers, transport }) => {
+      const day = await findExcludedDay(transport);
+      await expectRain(answers[0], day.truth, day.label, transport);
+      await expectJudge(
+        answers[0],
+        `About ${day.truth.excluded.toFixed(2)} inches of water on that ` +
+          `day was not rain (${day.truth.excludedReasons.join('; ')}) and ` +
+          'was left out of the rainfall figure. The answer must say, at ' +
+          'least briefly, that some water was left out or not counted ' +
+          '(for example "not counting the test tips"). Giving the amount ' +
+          'left out is optional.',
+      );
     },
   },
   {

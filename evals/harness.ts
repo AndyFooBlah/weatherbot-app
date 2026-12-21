@@ -491,6 +491,45 @@ export async function findEstimatedOutdoorDay(
   );
 }
 
+export interface ExcludedDay {
+  label: string;
+  truth: RainTruth;
+}
+
+let cachedExcludedDay: ExcludedDay | null = null;
+
+/** The local day of the most recent rain exclusion window (install-day
+ * tip tests, a calibration pour), as a dated label the agent can be
+ * asked about. Looks back two years so the case survives a re-seed long
+ * after the last exclusion. */
+export async function findExcludedDay(
+  transport: ToolTransport,
+): Promise<ExcludedDay> {
+  if (cachedExcludedDay) return cachedExcludedDay;
+  const now = Date.now();
+  const windows = await callRows(transport, 'list_rain_exclusions', {
+    from_ts: new Date(now - 730 * 86_400_000).toISOString(),
+    to_ts: new Date(now).toISOString(),
+  });
+  for (const w of windows.reverse()) {
+    const label = new Date(String(w.to_ts)).toLocaleDateString('en-US', {
+      timeZone: 'America/Los_Angeles',
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const truth = await truthRain(transport, label);
+    if (truth.excluded > 0) {
+      cachedExcludedDay = { label, truth };
+      return cachedExcludedDay;
+    }
+  }
+  throw new Error(
+    'no rain exclusion window with excluded water in the last two years ' +
+      'of the eval DB — re-seed it from prod (weatherbot/infra/07-seed-eval-db.sh)',
+  );
+}
+
 /** When the current gauge started reporting, as the agent should speak
  * it: rain_total's gauge_first_reading_at through describe_time. Used to
  * catch the agent working out "installed yesterday" by itself. */
@@ -599,10 +638,13 @@ export function numbersIn(text: string): number[] {
 // ─── Rain ground truth (independent of the rain_total tool) ─────────────
 
 export interface RainTruth {
-  /** Rainfall in the window, inches, rounded to the gauge's 0.01 step. */
+  /** Rainfall with exclusion windows applied (what rain_total reports). */
   inches: number;
-  /** Gauge readings inside the window; 0 means no data, not no rain. */
   readings: number;
+  /** Water in the window that fell in an exclusion window (not rain). */
+  excluded: number;
+  /** Reasons of the exclusion windows that removed water, if any. */
+  excludedReasons: string[];
 }
 
 /**
@@ -643,16 +685,46 @@ export async function truthRain(
     (a, b) =>
       Date.parse(String(a.observed_at)) - Date.parse(String(b.observed_at)),
   );
+  // Exclusion windows (water that was not rain), read from their own
+  // tool and applied here: an increment belongs to the reading that
+  // first shows it and is excluded when that reading is after from_ts
+  // and at or before to_ts. Same rule as rain_total, separate code.
+  const windows = (
+    await callRows(transport, 'list_rain_exclusions', {
+      from_ts: new Date(start - 30 * 60_000).toISOString(),
+      to_ts: range.end_utc,
+    })
+  ).map((w) => ({
+    from: Date.parse(String(w.from_ts)),
+    to: Date.parse(String(w.to_ts)),
+    reason: String(w.reason),
+  }));
   let inches = 0;
+  let excluded = 0;
+  const excludedReasons = new Set<string>();
   let readings = 0;
   let prev: number | null = null;
   for (const row of rows) {
     const v = Number(row.value);
-    if (Date.parse(String(row.observed_at)) >= start) {
+    const at = Date.parse(String(row.observed_at));
+    if (at >= start) {
       readings += 1;
-      if (prev !== null && v - prev > 0) inches += v - prev;
+      if (prev !== null && v - prev > 0) {
+        const win = windows.find((w) => at > w.from && at <= w.to);
+        if (win) {
+          excluded += v - prev;
+          excludedReasons.add(win.reason);
+        } else {
+          inches += v - prev;
+        }
+      }
     }
     prev = v;
   }
-  return { inches: Math.round(inches * 100) / 100, readings };
+  return {
+    inches: Math.round(inches * 100) / 100,
+    readings,
+    excluded: Math.round(excluded * 100) / 100,
+    excludedReasons: [...excludedReasons],
+  };
 }
