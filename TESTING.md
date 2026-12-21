@@ -284,7 +284,8 @@ like a connection fault.
 4. `npm test`, then `npm run test:live`, then `npm run eval:corpus`. Compare
    the corpus pass count and the latency numbers with the tables above. A
    corpus regression blocks the change.
-5. Update the tables in this file and add a JOURNAL.md entry.
+5. Update the tables in this file and add a journal entry (the project
+   journal is kept outside this repo).
 
 ---
 
