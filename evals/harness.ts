@@ -491,6 +491,31 @@ export async function findEstimatedOutdoorDay(
   );
 }
 
+/** Ground truth for "when did it last rain?": the last counted increment,
+ * found by walking local days backward with truthRain (a year of raw
+ * readings would not fit one observations_in_range call). Spoken form
+ * via describe_time, the path the agent must use. */
+export async function truthLastRain(
+  transport: ToolTransport,
+): Promise<{ utc: string; text: string } | null> {
+  for (let back = 0; back <= 60; back++) {
+    const d = new Date(Date.now() - back * 86_400_000);
+    const label = d.toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+      year: 'numeric',
+    });
+    const truth = await truthRain(transport, label);
+    if (truth.lastRainAt) {
+      return {
+        utc: truth.lastRainAt,
+        text: describeTimeTool(truth.lastRainAt)[0].text,
+      };
+    }
+  }
+  return null;
+}
+
 export interface ExcludedDay {
   label: string;
   truth: RainTruth;
@@ -645,6 +670,8 @@ export interface RainTruth {
   excluded: number;
   /** Reasons of the exclusion windows that removed water, if any. */
   excludedReasons: string[];
+  /** UTC time of the last counted (non-excluded) increment, or null. */
+  lastRainAt: string | null;
 }
 
 /**
@@ -703,6 +730,7 @@ export async function truthRain(
   let excluded = 0;
   const excludedReasons = new Set<string>();
   let readings = 0;
+  let lastRainAt: string | null = null;
   let prev: number | null = null;
   for (const row of rows) {
     const v = Number(row.value);
@@ -716,6 +744,7 @@ export async function truthRain(
           excludedReasons.add(win.reason);
         } else {
           inches += v - prev;
+          lastRainAt = new Date(at).toISOString();
         }
       }
     }
@@ -726,5 +755,6 @@ export async function truthRain(
     readings,
     excluded: Math.round(excluded * 100) / 100,
     excludedReasons: [...excludedReasons],
+    lastRainAt,
   };
 }

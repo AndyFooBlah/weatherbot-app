@@ -35,6 +35,7 @@ import {
   truthEventsInWindow,
   truthDaysAbove,
   truthLatestValue,
+  truthLastRain,
   truthRain,
   truthWindowValues,
   findEstimatedOutdoorDay,
@@ -828,6 +829,53 @@ export const CASES: EvalCase[] = [
           'least briefly, that some water was left out or not counted ' +
           '(for example "not counting the test tips"). Giving the amount ' +
           'left out is optional.',
+      );
+    },
+  },
+  {
+    // One prescribed window, one answer. On production this question once
+    // took nine tool calls (the model probed several windows at once) and
+    // spoke its answer twice; the time itself was right.
+    id: 'C39-when-did-it-last-rain',
+    tags: ['rain', 'time', 'tools', 'judge'],
+    turns: ['When did it last rain?'],
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ result, answers, transport }) => {
+      const calls = result.toolCalls.map((c) => c.name);
+      if (calls.length > 4) {
+        throw new Error(
+          `expected one window (at most 4 tool calls), got ${calls.length}: ` +
+            calls.join(' → '),
+        );
+      }
+      const sentences = answers[0]
+        .split(/(?<=[.!?])\s*/)
+        .map((x) => x.trim().toLowerCase())
+        .filter((x) => x.length > 20);
+      const repeated = sentences.find((x, i) => sentences.indexOf(x) !== i);
+      if (repeated) {
+        throw new Error(`answer repeats itself: "${repeated}"`);
+      }
+      const last = await truthLastRain(transport);
+      if (!last) {
+        await expectJudge(
+          answers[0],
+          'The gauge has recorded no rain in the last 60 days. The answer ' +
+            'must say no rain was recorded recently (or since the gauge ' +
+            'started). It must NOT name a time when it last rained.',
+        );
+        return;
+      }
+      if (!calls.includes('describe_time')) {
+        throw new Error('a spoken time must come from describe_time');
+      }
+      await expectJudge(
+        answers[0],
+        `The gauge last registered rain ${last.text} (${last.utc}). The ` +
+          'answer must give that time: the same day and the same clock ' +
+          'time, within about five minutes. Naming a different day (for ' +
+          'example "yesterday" when it was today) is wrong.',
       );
     },
   },
