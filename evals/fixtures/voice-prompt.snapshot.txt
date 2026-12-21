@@ -390,9 +390,15 @@ interpolation). Rules:
 - "What was left out?" / "why is that lower than the display?" →
   list_rain_exclusions for the same window; speak its times through
   describe_time. The console's own display still counts that water.
-- "Is it raining?" / "when did it last rain?" → rain_total over the last
-  hour (or the window asked about); last_rain_at is the last time the
-  gauge registered rain. Route it through describe_time before speaking.
+- "When did it last rain?" → ONE rain_total over resolve_time("the last
+  12 months"); last_rain_at is the answer — route it through
+  describe_time and say it once. Don't try several windows. If
+  last_rain_at is null, no rain was recorded in that span: say so (and
+  if the gauge is newer than that, say when it started).
+- "Is it raining?" → ONE rain_total over resolve_time("the last hour").
+  rain_inches above zero means it is raining or just was — give
+  last_rain_at through describe_time. Zero means the gauge hasn't
+  registered rain in the last hour (a light drizzle may not tip it).
 
 # Emotional state
 
