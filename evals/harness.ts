@@ -214,6 +214,45 @@ export async function truthMaxOver(
   return max;
 }
 
+/** Ground truth: WHEN the low or the high of a window happened — the
+ * summary tool's min_at_utc / max_at_utc on the row that holds the
+ * extreme. `when` is a phrase for resolve_time, or the exact UTC window
+ * the agent itself used. Null when the window has no rows. */
+export async function truthExtremeAt(
+  transport: ToolTransport,
+  location: string,
+  measurementType: string,
+  when: string | { from_ts: string; to_ts: string },
+  agg: 'min' | 'max',
+): Promise<string | null> {
+  const window =
+    typeof when === 'string'
+      ? (() => {
+          const range = resolveTimeTool(when);
+          return { from_ts: range.start_utc, to_ts: range.end_utc };
+        })()
+      : when;
+  const rows = await callRows(transport, 'summarize_period', {
+    location,
+    measurement_type: measurementType,
+    ...window,
+    include_times: true,
+  });
+  let best: { value: number; at: string } | null = null;
+  for (const r of rows) {
+    const value = Number(r[`${agg}_value`] ?? NaN);
+    const at = r[`${agg}_at_utc`];
+    if (Number.isNaN(value) || at == null) continue;
+    if (
+      best === null ||
+      (agg === 'max' ? value > best.value : value < best.value)
+    ) {
+      best = { value, at: String(at) };
+    }
+  }
+  return best?.at ?? null;
+}
+
 /** Ground truth: occurred_at of the newest event whose note matches. */
 export async function truthEventTime(
   transport: ToolTransport,
@@ -439,17 +478,21 @@ export interface EstimatedDay {
    * window via resolve_time (bias past), so the agent and the ground
    * truth are guaranteed to agree on the day. */
   label: string;
-  avgMeasured: number;
-  avgWithEstimates: number;
-  estimatedCount: number;
+  /** The best-estimate figures for outdoor temperature over that day. */
+  avg: number;
+  max: number;
+  /** What the day's high itself rests on: measured | corrected | estimated. */
+  maxBasis: string;
+  hoursMeasured: number;
+  hoursEstimated: number;
 }
 
 let cachedEstimatedDay: EstimatedDay | null = null;
 
-/** Find a recent local day where the outdoor temperature has BOTH
- * measured and estimated readings (a filled outage day). Probes day
- * labels 2–35 days back through summarize_period, using resolve_time
- * for the windows — the same path the agent takes for the same label. */
+/** A recent local day whose outdoor temperature is partly measured and
+ * partly estimated in the best-estimate record. The eval seeder's fixture
+ * F1b guarantees one three days back; a real outage in the snapshot can
+ * supply a nearer one. Cached: the first lookup walks back day by day. */
 export async function findEstimatedOutdoorDay(
   transport: ToolTransport,
 ): Promise<EstimatedDay> {
@@ -461,33 +504,31 @@ export async function findEstimatedOutdoorDay(
       day: 'numeric',
     });
     const range = resolveTimeTool(label);
-    const withEst = await callRows(transport, 'summarize_period', {
+    const rows = await callRows(transport, 'summarize_period', {
       location: 'Outdoor',
       measurement_type: 'temperature',
       from_ts: range.start_utc,
       to_ts: range.end_utc,
-      include_estimates: true,
     });
-    const row = withEst.find((r) => Number(r.estimated_count ?? 0) > 0);
+    // want a MIXED day, not an all-estimated one
+    const row = rows.find(
+      (r) =>
+        Number(r.hours_estimated ?? 0) > 0 && Number(r.hours_measured ?? 0) > 0,
+    );
     if (!row) continue;
-    const measured = await callRows(transport, 'summarize_period', {
-      location: 'Outdoor',
-      measurement_type: 'temperature',
-      from_ts: range.start_utc,
-      to_ts: range.end_utc,
-    });
-    if (!measured.length) continue; // want a MIXED day, not all-estimated
     cachedEstimatedDay = {
       label,
-      avgMeasured: Number(measured[0].avg_value),
-      avgWithEstimates: Number(row.avg_value),
-      estimatedCount: Number(row.estimated_count),
+      avg: Number(row.avg_value),
+      max: Number(row.max_value),
+      maxBasis: String(row.max_basis),
+      hoursMeasured: Number(row.hours_measured),
+      hoursEstimated: Number(row.hours_estimated),
     };
     return cachedEstimatedDay;
   }
   throw new Error(
-    'no day with estimated outdoor readings in the last 35 days — ' +
-      're-seed the eval DB from prod (infra/07-seed-eval-db.sh)',
+    'no day with both measured and estimated outdoor hours in the last 35 ' +
+      'days — re-seed the eval DB from prod (infra/07-seed-eval-db.sh)',
   );
 }
 

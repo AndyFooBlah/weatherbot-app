@@ -64,6 +64,27 @@
     }
   },
   {
+    "name": "list_rain_exclusions",
+    "description": "Periods when water through the rain gauge was NOT rain (tip tests,\ncalibration pours) and is therefore left out of rain_total. Use it\nonly when the user asks what was excluded from a rain figure, or\nwhy a total differs from the console's display. You do not need it\nto answer \"how much rain\": rain_total already applies these and\nreports excluded_inches itself.\n\nReturns one row per exclusion window that overlaps the range:\nexclusion_id, from_ts, to_ts (UTC), reason, source, created_at.\n",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from_ts": {
+          "type": "string",
+          "description": "Inclusive lower bound (ISO 8601 UTC)."
+        },
+        "to_ts": {
+          "type": "string",
+          "description": "Exclusive upper bound (ISO 8601 UTC)."
+        }
+      },
+      "required": [
+        "from_ts",
+        "to_ts"
+      ]
+    }
+  },
+  {
     "name": "list_sensors",
     "description": "List sensors matching an optional location pattern and/or measurement\ntype. Returns one row per sensor with display_name, physical_location,\nmeasurement_type, unit, reliable, and notes — everything you need to\npick the right sensor and report its reading correctly.\n\nUse this when the user mentions a specific room (\"garage\", \"pool\",\n\"bedroom\") OR a specific kind of reading (\"temperature\", \"humidity\",\n\"wind\", \"rain\"). The result tells you which sensor_id(s) to read\nfrom sensor_readings (or use latest_observation / observations_in_range\nwith the location/measurement_type filters directly).\n\nPass \"%\" or omit location_query to see every sensor. Inactive\nsensors (e.g. retired pool sensor temp4f, kept for history) are\nexcluded by default — pass include_inactive=true to see them.\n",
     "inputSchema": {
@@ -145,6 +166,27 @@
     }
   },
   {
+    "name": "rain_total",
+    "description": "Rainfall in inches between two UTC timestamps. THE tool for every\n\"how much rain\" question: today, yesterday, since Monday, last week,\nduring a storm. Also answers \"when did it last rain\" within a window.\n\nComputed from the rain gauge's cumulative counter as the sum of its\npositive increments inside the window, so it is right across\nmidnight, across any number of days, and across counter resets. Do\nnot derive rainfall from the other rain sensors (hourly / daily /\nweekly / monthly / yearly / event counters) or by subtracting or\nadding values yourself.\n\nWater that was not rain is left out: counter increments that fall in\na rain exclusion window (tip tests, calibration pours; see\nlist_rain_exclusions) are not counted in rain_inches. The console's\nown counters still include that water, which is one more reason not\nto use them.\n\nReturns one row:\n  - rain_inches             rainfall in the window, exclusions\n                            already left out. This is the answer;\n                            never add excluded_inches back.\n  - excluded_inches         water in the window that was NOT rain\n                            and is not in rain_inches (0 if none)\n  - excluded_reasons        what that water was, or null\n  - reading_count           gauge readings in the window. ZERO means\n                            the gauge has NO DATA there, which is\n                            not the same as no rain: say there is no\n                            rain data for that period.\n  - first_reading_at, last_reading_at   (UTC) the span actually covered\n  - last_rain_at            (UTC) last rain increment in the window\n                            (excluded water does not count), or null\n  - gauge_first_reading_at  (UTC) when this gauge started reporting;\n                            nothing earlier exists\n  - gauge_notes             calibration and data-quality caveats for\n                            the gauge. Surface them when they bear on\n                            the answer.\n",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "from_ts": {
+          "type": "string",
+          "description": "Inclusive lower bound (ISO 8601 UTC)."
+        },
+        "to_ts": {
+          "type": "string",
+          "description": "Exclusive upper bound (ISO 8601 UTC). May be in the future (\"today so far\")."
+        }
+      },
+      "required": [
+        "from_ts",
+        "to_ts"
+      ]
+    }
+  },
+  {
     "name": "record_event",
     "description": "Record a real-world event on the timeline — something the user did or\nthat happened that might explain or contextualize the sensor data\n(moved a sensor, reset the base station, took the pool cover off, a\npower outage, etc.). Use whenever the user says \"record that…\",\n\"log that…\", \"note that…\", \"make a note that…\".\n\nIMPORTANT: convert the user's local time-of-day into UTC before\ncalling. \"10am this morning\", \"2pm yesterday\", \"an hour ago\" all\nrefer to the user's local timezone (see the session time anchor);\npass occurred_at as a UTC ISO 8601 timestamp. If the user gives no\ntime (\"record that I reset the sensor\"), use the current time.\n",
     "inputSchema": {
@@ -171,7 +213,7 @@
   },
   {
     "name": "summarize_period",
-    "description": "Aggregate stats (min / max / avg / count + total for cumulative\nmeasurements like rain) over a date range, grouped by sensor.\nUse for \"weather last week\", \"how hot did the pool get this month\",\n\"how much rain fell in June\".\n\nOptional filters (same as latest_observation) scope the aggregation:\n  - location           (\"Pool\", \"Outdoor\", ...)\n  - measurement_type   (\"temperature\", \"rain_total\", \"wind_gust\", ...)\n  - station_id\n\nReturns one row per matching sensor. For rain-style measurements\n(measurement_type ending in \"_total\"), the `total` column is the\nsum of values across the window; for everything else, treat the\ntotal as informational only.\n",
+    "description": "Lowest, highest and average over a date range, one row per sensor.\nUse for \"weather last week\", \"how hot did the pool get this month\",\n\"average humidity yesterday\", \"strongest gust since 5 PM\".\n\nNOT for rainfall amounts: use rain_total.\n\nOptional filters (same as latest_observation) scope the result:\n  - location           (\"Pool\", \"Outdoor\", ...)\n  - measurement_type   (\"temperature\", \"wind_gust\", \"humidity\", ...)\n  - station_id\n\nWHEN a low or a high happened: pass include_times=true, and every\nrow carries min_at_utc and max_at_utc. They are UTC timestamps, not\nlocal time. Ask for them ONLY when the user asked when (\"what time\",\n\"when was it coldest\", \"which day was hottest\"); otherwise both\ncolumns are null.\n\nThe house's OUTDOOR WEATHER (temperature, dew point, humidity,\npressure, wind speed, wind gust, feels-like) is answered from the\nbest-estimate record: the house's own readings where its sensors\nwere sound, corrected for known faults, and an estimate from nearby\nstations where the house was silent. For those rows:\n  - basis is the weakest thing the row rests on: \"measured\",\n    \"corrected\" or \"estimated\". min_basis / max_basis say what the\n    low and the high themselves rest on.\n  - hours_measured / hours_estimated / hours_missing say how the\n    period divides. hours_missing is time with no value at all.\n  - avg_lo / avg_hi, when present, bound the average.\n  - Wind gust has a highest only (min_value and avg_value are null).\n  - Pressure is at sea level. Wind direction is not summarized.\n\nEvery other sensor (rooms, pool, office, air quality, ...) is\nanswered from its own readings: basis is \"measured\",\nobservation_count is the number of readings, and the hour columns\nare null.\n\nA sensor with nothing in the window returns no row.\n",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -179,9 +221,9 @@
           "type": "string",
           "description": "Inclusive lower bound (ISO 8601 UTC)."
         },
-        "include_estimates": {
+        "include_times": {
           "type": "boolean",
-          "description": "Default false → aggregate only real measurements. Set true to also\nfold in gap-fill ESTIMATED readings, which gives a less\ngap-distorted average over windows that span sensor outages. The\nresult always reports estimated_count; if it's > 0 and you used\nestimates, tell the user the average includes estimated fill.\n"
+          "description": "Default false. Set true ONLY when the user asked WHEN a low or a\nhigh happened; the rows then carry min_at_utc / max_at_utc (UTC).\n"
         },
         "location": {
           "type": "string",

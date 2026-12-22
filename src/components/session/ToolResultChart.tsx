@@ -25,8 +25,9 @@ const AXIS = '#94a3b8'; // Tailwind slate-400
 //   { observed_at, sensor_id, display_name, physical_location,
 //     measurement_type, unit, value }    ← observations_in_range
 //   { sensor_id, display_name, physical_location, measurement_type, unit,
-//     observation_count, min_value, max_value, avg_value, total_value }
-//                                        ← summarize_period
+//     min_value, max_value, avg_value, basis, ... }
+//                                        ← summarize_period (a wind gust
+//                                          row has a highest only)
 // So chart code reads `value` (time series) or `{min,avg,max}_value`
 // (aggregate), and pulls the label from `display_name` directly.
 
