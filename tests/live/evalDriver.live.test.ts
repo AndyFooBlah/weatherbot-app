@@ -42,6 +42,7 @@ describeLive('live: eval driver path', () => {
     const result = await runConversation(['What is the current garage temperature?'], {
       transport,
       apiKey: LIVE_API_KEY,
+      label: 'live-contract-eval-driver',
     });
     const answer = result.answers[0] ?? '';
     const calledTool = result.toolCalls.some((c) => c.name === 'latest_observation');

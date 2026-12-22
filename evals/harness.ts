@@ -507,6 +507,7 @@ export function allArgsOf(
 // ─── Minimal LLM judge (rubric checks that string-matching can't do) ────
 
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
+import { defaultSpend, emptyTokens, type SpendGuard } from './spend';
 
 /** Judge model per the model-class table (medium batch task → Flash).
  * Verify the current id against https://ai.google.dev/gemini-api/docs/models
@@ -523,20 +524,45 @@ let judge: ChatGoogleGenerativeAI | null = null;
 export async function judgeCheck(
   answer: string,
   criterion: string,
+  spend: SpendGuard = defaultSpend(),
 ): Promise<{ pass: boolean; reason: string }> {
+  // The judge is a paid call on the same key: it is asked of the budget
+  // and written to the ledger like a conversation (spend.ts).
+  spend.check('judge');
   judge ??= new ChatGoogleGenerativeAI({
     model: JUDGE_MODEL,
     temperature: 0,
     apiKey: process.env.GEMINI_API_KEY,
   });
-  const res = await judge.invoke([
-    [
-      'system',
-      'You are grading a voice assistant\'s spoken answer against one ' +
-        'criterion. Reply with exactly "YES: <reason>" or "NO: <reason>".',
-    ],
-    ['human', `Criterion: ${criterion}\n\nAnswer to grade: "${answer}"`],
-  ]);
+  const t0 = Date.now();
+  let res: Awaited<ReturnType<ChatGoogleGenerativeAI['invoke']>> | undefined;
+  try {
+    res = await judge.invoke([
+      [
+        'system',
+        'You are grading a voice assistant\'s spoken answer against one ' +
+          'criterion. Reply with exactly "YES: <reason>" or "NO: <reason>".',
+      ],
+      ['human', `Criterion: ${criterion}\n\nAnswer to grade: "${answer}"`],
+    ]);
+  } finally {
+    const used = res?.usage_metadata;
+    const input = used?.input_tokens ?? 0;
+    spend.record({
+      kind: 'judge',
+      model: JUDGE_MODEL,
+      ms: Date.now() - t0,
+      ok: res !== undefined,
+      tokens: {
+        ...emptyTokens(),
+        textIn: input,
+        // Everything else in the total is output, the judge's thinking
+        // included.
+        textOut: Math.max(0, (used?.total_tokens ?? input) - input),
+        reports: used ? 1 : 0,
+      },
+    });
+  }
   const text = String(res.content).trim();
   return { pass: /^YES/i.test(text), reason: text };
 }

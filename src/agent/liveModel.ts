@@ -30,6 +30,34 @@
 export const WEATHERBOT_LIVE_MODEL = 'gemini-live-1';
 
 /**
+ * List prices of {@link WEATHERBOT_LIVE_MODEL} in dollars per million tokens
+ * (paid tier, read from the provider's pricing page on 2026-12-22).
+ *
+ * The app does not use them. The evals' spend ledger prices every
+ * conversation with them (evals/spend.ts), and they sit here so that a model
+ * swap changes them with the id. The cached prices are the part that differs
+ * by model: this one caches a session's prefix by itself and bills those
+ * tokens at a twentieth, while the 3.8 Live model listed no cached price and
+ * billed the whole prompt again on every turn. Leave a cached price out for a
+ * model that has none.
+ */
+export const WEATHERBOT_LIVE_MODEL_PRICE: {
+  textIn: number;
+  audioIn: number;
+  textOut: number;
+  audioOut: number;
+  cachedTextIn?: number;
+  cachedAudioIn?: number;
+} = {
+  textIn: 0.75,
+  audioIn: 3.0,
+  textOut: 4.5,
+  audioOut: 12.0,
+  cachedTextIn: 0.0375,
+  cachedAudioIn: 0.15,
+};
+
+/**
  * VoiceCommon `thinkingLevel` for {@link WEATHERBOT_LIVE_MODEL}.
  *
  * `'auto'` lets VoiceCommon's model registry choose what the model accepts.

@@ -63,6 +63,7 @@ vi.mock('@google/genai', async (importOriginal) => {
 });
 
 import { runConversation } from '../evals/driver';
+import { BudgetError, memorySpend } from '../evals/spend';
 
 const say = (text: string): LiveServerMessage =>
   ({ serverContent: { outputTranscription: { text } } }) as LiveServerMessage;
@@ -110,7 +111,10 @@ function scriptSession(script: {
   return session;
 }
 
-const FAST = { apiKey: 'test-key', now: FIXED_NOW, settleMs: 20, turnTimeoutMs: 5_000 };
+// A ledger in memory with room in it: these tests must never read or write
+// the real one.
+const spend = memorySpend();
+const FAST = { apiKey: 'test-key', now: FIXED_NOW, settleMs: 20, turnTimeoutMs: 5_000, spend };
 
 describe('eval driver', () => {
   beforeEach(() => {
@@ -324,6 +328,111 @@ describe('eval driver', () => {
     resolveLate(late);
     await new Promise((r) => setTimeout(r, 0));
     expect(late.close).toHaveBeenCalledTimes(1);
+  });
+
+  describe('spend', () => {
+    const usage = (u: Record<string, unknown>): LiveServerMessage => ({ usageMetadata: u }) as unknown as LiveServerMessage;
+
+    it('opens no session, and calls no tool server, when there is no budget', async () => {
+      const listTools = vi.fn(async () => loadToolboxFixture());
+      const transport: ToolTransport = { listTools, callTool: vi.fn() };
+      await expect(
+        runConversation(['Hi'], { ...FAST, transport, spend: memorySpend(null) }),
+      ).rejects.toThrow(BudgetError);
+      expect(sdk.connects).toHaveLength(0);
+      expect(listTools).not.toHaveBeenCalled();
+    });
+
+    it('opens no session when the budget has no room for one more conversation', async () => {
+      const tight = memorySpend(0.05);
+      const { transport } = stubTransport();
+      await expect(runConversation(['Hi'], { ...FAST, transport, spend: tight })).rejects.toThrow(
+        /Eval budget reached: \$0\.00 spent of \$0\.05/,
+      );
+      expect(sdk.connects).toHaveLength(0);
+      expect(tight.entries).toHaveLength(0);
+    });
+
+    it('writes each conversation to the ledger with the tokens the session reported', async () => {
+      scriptSession({
+        onUserTurn: (_text, emit) => {
+          emit(toolCall('call_1', 'latest_observation', { location: 'Garage' }));
+          emit(usage({ promptTokenCount: 15_000, responseTokenCount: 20 }));
+          emit(turnComplete());
+        },
+        onToolResponse: (_response, emit) => {
+          emit(say('Seventy-one degrees.'));
+          emit(
+            usage({
+              promptTokenCount: 15_400,
+              cachedContentTokenCount: 15_000,
+              responseTokenCount: 60,
+              responseTokensDetails: [{ modality: 'AUDIO', tokenCount: 60 }],
+            }),
+          );
+          emit(turnComplete());
+        },
+      });
+      const ledger = memorySpend();
+      const { transport } = stubTransport({ latest_observation: '[{"value":71.3}]' });
+      await runConversation(['What is the garage temperature?'], {
+        ...FAST,
+        transport,
+        spend: ledger,
+        label: 'C01-example',
+      });
+
+      expect(ledger.entries).toHaveLength(1);
+      const entry = ledger.entries[0];
+      expect(entry).toMatchObject({
+        kind: 'live',
+        model: WEATHERBOT_LIVE_MODEL,
+        label: 'C01-example',
+        turns: 1,
+        toolCalls: 1,
+        ok: true,
+      });
+      expect(entry.tokens).toEqual({
+        textIn: 15_400,
+        audioIn: 0,
+        cachedTextIn: 15_000,
+        cachedAudioIn: 0,
+        textOut: 0,
+        audioOut: 80,
+        reports: 2,
+      });
+      expect(entry.usd).toBeGreaterThanOrEqual(entry.usdTokens);
+    });
+
+    it('writes down a conversation that failed half way: it was billed all the same', async () => {
+      scriptSession({
+        onUserTurn: (_text, emit) => {
+          emit(usage({ promptTokenCount: 15_000 }));
+          // No turnComplete: the turn times out.
+        },
+      });
+      const ledger = memorySpend();
+      const { transport } = stubTransport();
+      await expect(
+        runConversation(['Hi'], { ...FAST, transport, spend: ledger, turnTimeoutMs: 100 }),
+      ).rejects.toThrow(/turn timed out/);
+      expect(ledger.entries).toHaveLength(1);
+      expect(ledger.entries[0]).toMatchObject({ ok: false, tokens: { textIn: 15_000, reports: 1 } });
+    });
+
+    it('writes nothing for a session the server refused: nothing was generated', async () => {
+      sdk.connect = (params) => {
+        const { callbacks } = params as ConnectParams;
+        setTimeout(() => callbacks.onclose?.({ code: 1011, reason: 'spending cap' }), 0);
+        return new Promise(() => {});
+      };
+      const ledger = memorySpend();
+      const { transport } = stubTransport();
+      await expect(runConversation(['Hi'], { ...FAST, transport, spend: ledger })).rejects.toThrow(
+        /setup rejected/,
+      );
+      expect(ledger.entries).toHaveLength(0);
+    });
   });
 
   it('difference 3: needs a long-lived key from the environment or the options', async () => {
