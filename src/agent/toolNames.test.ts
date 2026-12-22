@@ -2,7 +2,11 @@
 // Licensed under the Apache License, Version 2.0
 
 import { describe, expect, it } from 'vitest';
-import { resolveToolName, wireSafeToolName } from './toolNames';
+import {
+  resolveToolName as libraryResolveToolName,
+  unknownToolResult,
+} from '@andyfooblah/voice-common/testing';
+import { resolveToolName } from './toolNames';
 
 const KNOWN = ['latest_observation', 'summarize_period', 'resolve_time', 'describe_time'];
 
@@ -27,22 +31,29 @@ describe('resolveToolName', () => {
   });
 });
 
-describe('wireSafeToolName', () => {
-  it('keeps well-formed names, declared or not', () => {
-    for (const name of ['resolve_time', 'not_a_declared_tool', 'thinker.resolve_time', 'a-b_c.d']) {
-      expect(wireSafeToolName(name)).toBe(name);
+// The reply name and the unknown-tool answer are VoiceCommon's from 0.17.3
+// (its hook in production, its helpers in the eval driver). This keeps the
+// dispatcher's copy of the resolution from drifting away from the library's.
+describe('the dispatcher and the library resolve a name alike', () => {
+  it('agrees with VoiceCommon on declared, prefixed and unknown names', () => {
+    for (const name of [
+      'resolve_time',
+      'thinker:resolve_time',
+      'a:b:summarize_period',
+      'thinker:lookup_sensor',
+      'thinker:my_resolve_time',
+      'lookup_sensor',
+      'thinker:call_tool_use_thinker_agent',
+      ':',
+      '',
+    ]) {
+      expect(resolveToolName(name, KNOWN)).toBe(libraryResolveToolName(name, KNOWN));
     }
   });
 
-  it('never returns a colon, which closes the Live session', () => {
-    expect(wireSafeToolName('thinker:lookup_sensor')).toBe('thinker_lookup_sensor');
-    expect(wireSafeToolName('a:b:c')).not.toContain(':');
-  });
-
-  it('always returns something the API accepts', () => {
-    const wellFormed = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
-    for (const name of ['', '(unnamed)', '9lives', 'tool with spaces', 'x'.repeat(200), 'ünïcode']) {
-      expect(wireSafeToolName(name)).toMatch(wellFormed);
-    }
+  it('the library answers an undeclared call by naming the tools that exist', () => {
+    const answer = unknownToolResult('thinker:lookup_sensor', KNOWN);
+    expect(answer).toContain('lookup_sensor');
+    for (const tool of KNOWN) expect(answer).toContain(tool);
   });
 });
