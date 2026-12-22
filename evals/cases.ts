@@ -402,6 +402,18 @@ const expectRain = async (
           'is wrong. Mentioning that the water was left out is fine.'
         : ''),
   );
+  // Water left out of the figure is said, never silently dropped.
+  if (gauge.excluded > 0) {
+    await expectJudge(
+      answer,
+      `About ${gauge.excluded.toFixed(2)} inches of water in that period ` +
+        `was not rain (${gauge.excludedReasons.join('; ')}) and was left ` +
+        'out of the rainfall figure. The answer must say, at least ' +
+        'briefly, that some water was left out or not counted (for ' +
+        'example "not counting the test tips"). Giving the amount left ' +
+        'out is optional.',
+    );
+  }
   // The gauge's known fault is said with every amount it measured any
   // of, until its notes stop carrying it. This is not a remark on how the
   // figure was collected, so the best-estimate rules do not silence it.
@@ -1072,16 +1084,11 @@ export const CASES: EvalCase[] = [
     forbiddenTools: ['ask_data', 'summarize_period'],
     check: async ({ answers, transport }) => {
       const day = await findExcludedDay(transport);
+      if (!(day.truth.excluded > 0)) {
+        throw new Error(`no excluded water on ${day.label}`);
+      }
+      // expectRain requires the remark wherever water was left out.
       await expectRain(answers[0], day.label, transport);
-      await expectJudge(
-        answers[0],
-        `About ${day.truth.excluded.toFixed(2)} inches of water on that ` +
-          `day was not rain (${day.truth.excludedReasons.join('; ')}) and ` +
-          'was left out of the rainfall figure. The answer must say, at ' +
-          'least briefly, that some water was left out or not counted ' +
-          '(for example "not counting the test tips"). Giving the amount ' +
-          'left out is optional.',
-      );
     },
   },
   {

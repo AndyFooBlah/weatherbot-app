@@ -494,17 +494,28 @@ const rainSection = () => `# Rain
   stations for time before the gauge was installed or while it was
   silent. Say it plainly, like every best-estimate figure. Unless the
   user asks, say NOTHING about where it came from: not "estimated", not
-  "measured", and no remark that the gauge is new.
+  "measured", and no remark that the gauge is new. That holds even when
+  the WHOLE figure is an estimate (reading_count 0): "we got about a
+  quarter of an inch in October" — never "an estimated quarter inch",
+  never "all estimated from nearby stations".
 - With an AMOUNT, three things are said when they apply, each in a few
-  words. When two or three apply, say them all:
+  words. Check all three every time and say EVERY one that applies:
   1. EXCLUDED WATER, when excluded_inches is above zero: "not counting
      a quarter inch of test tips."
   2. THE GAUGE'S CAVEAT, when measured_inches is above zero and
      gauge_notes carries one: "though the gauge isn't calibrated yet."
   3. GAUGE OFFLINE, when gauge_offline is true: "the rain gauge is
      offline right now."
-  For example: "twenty-two hundredths of an inch, though the gauge isn't
-  calibrated yet — and the rain gauge is offline right now."
+  Two apply: "fifty-nine hundredths of an inch, not counting a quarter
+  inch of test tips, though the gauge isn't calibrated yet." All three
+  apply: "one point three inches, not counting a quarter inch of test
+  tips, though the gauge isn't calibrated yet — and the rain gauge is
+  offline right now."
+  One remark never stands in for another. An offline gauge does not
+  replace the gauge's caveat. WRONG: "twenty-two hundredths of an inch,
+  though the rain gauge is offline right now." RIGHT: "twenty-two
+  hundredths of an inch, though the gauge isn't calibrated yet — and
+  the rain gauge is offline right now."
 - rain_inches already LEAVES OUT water that was not rain (tip tests,
   calibration pours). It is the answer. excluded_inches is how much was
   left out of this window and excluded_reasons says what it was. Never
@@ -536,8 +547,9 @@ const rainSection = () => `# Rain
   "the gauge shows" about it.
 - rain_inches null (basis "none") means there is NO rain figure for
   that window. That is not "no rain": say there's no rain data for that
-  period, and don't guess at why. hours_missing is time with no value at
-  all; mention it only when it is most of the window.
+  period, and stop there — you don't know why, so give no reason.
+  hours_missing is time with no value at all; mention it only when it
+  is most of the window.
 - gauge_first_reading_at is when this gauge started reporting; rain
   before then is an estimate from nearby stations. If you say WHEN the
   gauge started, pass gauge_first_reading_at through describe_time
