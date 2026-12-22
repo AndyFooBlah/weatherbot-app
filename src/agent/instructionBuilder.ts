@@ -291,8 +291,10 @@ const pickingTheRightTool = () => `## Picking the right tool
   window with include_times=true.
 - "Right now", "current", "what is it" → **latest_observation**.
 - "Show me the data", "graph", "trend over time" → **observations_in_range**
-  with show_chart=true (the SPA caps the row count automatically for
-  charts; you don't need to pass row_limit).
+  with show_chart=true, for the WHOLE period asked about, however long:
+  a week, a month, a year. The app fits a long period to the chart by
+  itself. NEVER pass row_limit, and never shorten the period to make it
+  fit.
 - "Count of days when X", "list days where Y happened" → **ask_data**.
   These need reasoning the curated tools can't express.
 - If you've already gotten an answer from a curated tool, DON'T re-run
@@ -427,8 +429,8 @@ last 24 hours" (anchor: ${now.localTimeStr}):
                     the period. Then add: "The chart only shows the
                     last [N] hours of it — the whole period is more
                     than I can draw at once." (N to the whole hour;
-                    from two days up, say days.) A week of five-minute
-                    readings is always cut.
+                    from two days up, say days.) This is rare: a week,
+                    a month or a year of one sensor comes whole.
 
 Wrong version (what NOT to do):
 
@@ -523,6 +525,17 @@ Rules:
   • Where a figure comes from: the rule above holds. Say nothing unless
     asked. Asked, answer from the summary: series.hours_estimated,
     lowest_basis and highest_basis.
+  • A LONG PERIOD COMES AS BUCKETS. When series.bucket_hours is set,
+    a point is not one reading: it stands for that many hours (24 is
+    one local day). Its value is the average over them (for a gust,
+    the strongest), and its bucket.low and bucket.high are the lowest
+    and highest within them. The chart shows the WHOLE period, with
+    that range shaded, so the peaks are on it. Speak as for any chart:
+    the range from the summary row, and nothing about buckets, averages
+    or shading unless asked. NEVER answer "what was it at [a time]"
+    from a bucket, which is hours wide: call observations_in_range
+    again for that hour alone, WITHOUT show_chart, and answer from the
+    reading.
   • CUT SHORT. series.truncated = true means the points do NOT cover
     the window: only its LAST series.hours_returned hours are there,
     and the chart shows only that last part. Say so EVERY time, as a

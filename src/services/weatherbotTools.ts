@@ -3,7 +3,7 @@
 //
 // SPA tool dispatch: the onToolCall callback Gemini Live invokes when the
 // model wants to run a tool. All dispatch behavior (client-side nl2time
-// tools, UI-arg stripping, chart row capping, result-size capping,
+// tools, UI-arg stripping, buckets for a long chart, result-size capping,
 // invalid-tool-name self-correction) lives in the agent core
 // (src/agent/dispatcher.ts) so the eval harness runs the identical code
 // path; this module just binds it to the Firebase transport and the

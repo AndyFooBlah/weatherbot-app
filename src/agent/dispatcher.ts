@@ -7,7 +7,7 @@
 // One dispatcher serves both runtimes: the SPA passes its Cloud-Function
 // transport, the eval harness passes a direct-toolbox transport. All the
 // behavior that protects the Gemini Live session — client-side nl2time
-// tools, UI-arg stripping, chart row capping, the local wording of every
+// tools, UI-arg stripping, buckets for a long chart, the local wording of every
 // timestamp a tool returns (localTimes.ts), result-size capping, and
 // invalid-tool-name self-correction — lives here so production and evals
 // exercise the identical code path.
@@ -42,17 +42,43 @@ const UI_ONLY_ARG_KEYS = new Set(['show_chart']);
 const MAX_TOOL_RESULT_CHARS = 256 * 1024;
 
 /**
- * When the agent requests a chart on observations_in_range, cap the row
- * count so the result fits comfortably inside Gemini Live's WebSocket
- * frame budget. The chart decimates to 500 points before rendering
- * anyway, so anything beyond that is wasted bandwidth.
+ * A chart of observations_in_range is asked for with max_points: when the
+ * window holds more five-minute readings than this, the tool answers with
+ * BUCKETS that cover the whole window (each with its lowest and highest)
+ * instead of readings. A week is then a week on the chart, not its last
+ * 42 hours, which is what a plain cap of 500 rows gave.
  *
- * Without this guard a "chart of the pool temperature for the last two
- * weeks" call returns ~4000 rows ≈ 800 KB, our 256 KB safety cap kicks
- * in, the data gets replaced with a guidance string, and the chart
- * silently can't parse rows.
+ * 500 is also what the chart draws at most, and it keeps the result well
+ * inside Gemini Live's WebSocket frame budget: a week comes as about 170
+ * hourly buckets, a month as about 370 two-hour ones, a year as 366 days.
+ * Up to about 41 hours the readings themselves fit and come unchanged.
  */
-const CHART_ROW_LIMIT = 500;
+const CHART_MAX_POINTS = 500;
+
+/**
+ * The backstop behind it: a cap on the rows of a chart call. One series
+ * never reaches it (a bucketed series has at most max_points buckets and
+ * the two part-buckets at its ends). It is there for a chart asked for
+ * with no single-sensor filter, where every sensor comes back and the
+ * result would otherwise pass the size cap below, and for a toolbox that
+ * does not know max_points and ignores it.
+ */
+const CHART_ROW_LIMIT = 550;
+
+/** The arguments of a chart call: max_points so a long window comes as
+ * buckets, and the row backstop. A smaller figure the model passed for
+ * either is kept (max_points is not declared to the model, see
+ * APP_SET_PARAMS in toolDeclarations.ts, so that one should never come).
+ * Exported for the tests. */
+export function withChartCaps(args: Record<string, unknown>): Record<string, unknown> {
+  const atMost = (given: unknown, cap: number) =>
+    typeof given === 'number' && Number.isFinite(given) ? Math.min(given, cap) : cap;
+  return {
+    ...args,
+    max_points: atMost(args.max_points, CHART_MAX_POINTS),
+    row_limit: atMost(args.row_limit, CHART_ROW_LIMIT),
+  };
+}
 
 export interface DispatcherOptions {
   /** Supplier of the currently-known tool names, used to build the
@@ -107,14 +133,9 @@ export function createDispatcher(
       Object.entries(args).filter(([k]) => !UI_ONLY_ARG_KEYS.has(k)),
     );
 
-    // Chart-aware row capping for observations_in_range.
+    // A chart draws the whole window: ask for buckets when it is long.
     if (name === 'observations_in_range' && args.show_chart === true) {
-      const existing =
-        typeof toolboxArgs.row_limit === 'number' ? toolboxArgs.row_limit : null;
-      toolboxArgs = {
-        ...toolboxArgs,
-        row_limit: existing !== null ? Math.min(existing, CHART_ROW_LIMIT) : CHART_ROW_LIMIT,
-      };
+      toolboxArgs = withChartCaps(toolboxArgs);
     }
     try {
       const result = await transport.callTool(name, toolboxArgs);

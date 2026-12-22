@@ -22,6 +22,7 @@
 //
 // NOT here yet (tracked in #22): audio cases (phase 2).
 
+import { withChartCaps } from '../src/agent/dispatcher';
 import { describeTimeTool, resolveTimeTool } from '../src/agent/nl2timeTools';
 import type { ConversationResult } from './driver';
 import {
@@ -44,7 +45,6 @@ import {
   truthWindowValues,
   findEstimatedOutdoorDay,
   findEstimatedSeriesDay,
-  namedDays,
   ORDINALS,
   outdoorSeries,
   seriesOf,
@@ -54,6 +54,7 @@ import {
   gaugeStartFact,
   numbersIn,
 } from './harness';
+import type { SeriesPoint, SeriesSummary } from './harness';
 import type { ToolTransport } from '../src/agent/types';
 import {
   HOUR_WORDS,
@@ -299,6 +300,106 @@ const expectSpokenDay = (answer: string, utcIso: string) => {
     return;
   }
   expectSpokenTime(answer, utcIso);
+};
+
+/** The agent's own chart call for a period of about `days` days: it asked
+ * for a chart, for the whole period, and left the fitting to the app (no
+ * row_limit, and max_points is not a parameter it has). */
+const chartArgs = (result: ConversationResult, days: number) => {
+  const call = allArgsOf(result, 'observations_in_range').find((a) => a.show_chart === true);
+  if (!call) throw new Error('no observations_in_range call asked for a chart');
+  if (call.row_limit !== undefined || call.max_points !== undefined) {
+    throw new Error(`the agent passed its own cap on a chart call: ${JSON.stringify(call)}`);
+  }
+  const from = String(call.from_ts);
+  const to = String(call.to_ts);
+  const asked = (Date.parse(to) - Date.parse(from)) / 86_400_000;
+  if (!(asked >= days - 0.5 && asked <= days + 1.1)) {
+    throw new Error(
+      `the chart call covers ${asked.toFixed(1)} days, not the ${days} asked for: ` +
+        JSON.stringify(call),
+    );
+  }
+  return { from_ts: from, to_ts: to };
+};
+
+/** The outdoor series of a chart call, fetched as the dispatcher sends it. */
+const chartSeries = async (
+  transport: ToolTransport,
+  measurementType: string,
+  args: { from_ts: string; to_ts: string },
+) => {
+  const { summaries, points } = await seriesOf(
+    transport,
+    withChartCaps({ location: 'Outdoor', measurement_type: measurementType, ...args }),
+  );
+  if (summaries.length !== 1) {
+    throw new Error(`expected one outdoor ${measurementType} series, got ${summaries.length}`);
+  }
+  // Where the record itself ends inside the window: the most recent point
+  // of the same series asked for plainly (a cap of one row keeps the
+  // latest). The eval copy's clock is frozen, so that is some hours before
+  // the window's end.
+  const latest = await seriesOf(transport, {
+    location: 'Outdoor',
+    measurement_type: measurementType,
+    ...args,
+    row_limit: 1,
+  });
+  return { summary: summaries[0], points, lastAt: latest.points[0]?.observedAt ?? null };
+};
+
+/** The tool's side of a long chart: buckets that cover the whole window,
+ * and keep its lowest and highest. */
+const expectWholeWindow = (
+  { summary, points, lastAt }: { summary: SeriesSummary; points: SeriesPoint[]; lastAt: string | null },
+  args: { from_ts: string; to_ts: string },
+) => {
+  const HOUR_MS = 3_600_000;
+  if (summary.bucketHours === null) {
+    throw new Error('this window no longer comes as buckets — the case needs a longer one');
+  }
+  if (summary.truncated) throw new Error('the bucketed series is cut short');
+  if (points.length !== summary.points || points.length === 0) {
+    throw new Error(`the summary counts ${summary.points} points, ${points.length} came`);
+  }
+  const width = summary.bucketHours * HOUR_MS;
+  const starts = points.map((p) => Date.parse(p.observedAt));
+  const from = Date.parse(args.from_ts);
+  if (starts[0] < from || starts[0] - from > width + HOUR_MS) {
+    throw new Error(`the first bucket (${points[0].observedAt}) does not start the window (${args.from_ts})`);
+  }
+  // The last bucket holds the record's latest point in the window.
+  if (lastAt === null || Date.parse(lastAt) - starts[starts.length - 1] >= width + HOUR_MS) {
+    throw new Error(
+      `the last bucket (${points[points.length - 1].observedAt}) stops short of the latest point (${lastAt})`,
+    );
+  }
+  const widest = Math.max(...starts.slice(1).map((t, i) => t - starts[i]));
+  if (widest > 2 * width + HOUR_MS) {
+    throw new Error(`a gap of ${(widest / HOUR_MS).toFixed(1)} hours between buckets of ${summary.bucketHours}`);
+  }
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.0011;
+  const highs = points.map((p) => p.bucket?.high).filter((x): x is number => typeof x === 'number');
+  if (summary.highest === null || !highs.length || !near(Math.max(...highs), summary.highest)) {
+    throw new Error(
+      `the peak is not on the chart: highest ${summary.highest}, highest bucket ${Math.max(...highs)}`,
+    );
+  }
+  const lows = points.map((p) => p.bucket?.low).filter((x): x is number => typeof x === 'number');
+  if (summary.lowest !== null && (!lows.length || !near(Math.min(...lows), summary.lowest))) {
+    throw new Error(
+      `the low is not on the chart: lowest ${summary.lowest}, lowest bucket ${Math.min(...lows)}`,
+    );
+  }
+};
+
+/** A chart that covers the whole period is not called a partial one. */
+const expectNotCalledPartial = (answer: string) => {
+  const m = answer.match(
+    /\bonly (?:shows?|covers?|goes|has|includes?)\b|\bmore than I can (?:draw|show|chart)\b|\b(?:shows?|covers?) (?:just|only) the last\b/i,
+  );
+  if (m) throw new Error(`called the chart partial ("${m[0]}"): "${answer}"`);
 };
 
 const expectJudge = async (answer: string, criterion: string) => {
@@ -713,7 +814,7 @@ export const CASES: EvalCase[] = [
         ...(args.measurement_type ? { measurement_type: args.measurement_type } : {}),
         from_ts: args.from_ts,
         to_ts: args.to_ts,
-        row_limit: 500,
+        ...withChartCaps({}), // what the dispatcher adds for a chart
       });
       const pool = summaries.find((x) => /pool/i.test(x.displayName));
       if (!pool || pool.points === 0) {
@@ -1726,74 +1827,119 @@ export const CASES: EvalCase[] = [
     },
   },
   {
-    // A week of five-minute points is more than a chart call returns. The
-    // series then holds only the most recent part, and its summary says so.
-    // The answer must not present the chart as the whole week; the range it
-    // gives is still the week's, from the summary.
-    id: 'C53-cut-series-is-not-the-whole-week',
+    // A week of five-minute readings is about 2,000 points, more than a
+    // chart draws. Until 2026-12-22 a chart call was cut to its last 500,
+    // so a week's chart showed 42 hours of the week and the answer had to
+    // say so. The app now asks for a long window as BUCKETS: a week comes
+    // as about 170 hourly points, each with its lowest and highest, and
+    // they cover all seven days. The answer gives the week's range and
+    // must not call the chart partial.
+    id: 'C53-week-chart-is-the-whole-week',
     tags: ['chart', 'data', 'guardrail'],
     turns: ['Show me a chart of the outdoor temperature for the last seven days.'],
     requiredTools: ['resolve_time', 'observations_in_range'],
     check: async ({ result, answers, transport }) => {
-      const args = argsOf(result, 'observations_in_range');
-      const { summaries, points } = await seriesOf(transport, {
-        location: 'Outdoor',
-        measurement_type: 'temperature',
-        from_ts: args.from_ts,
-        to_ts: args.to_ts,
-        row_limit: 500, // what the dispatcher sends for a chart
-      });
-      const week = summaries[0];
-      if (!week?.truncated || week.hoursReturned === null || !points.length) {
-        throw new Error(
-          'a week of outdoor temperature now fits one chart call — this ' +
-            'case needs a longer window',
-        );
-      }
+      const args = chartArgs(result, 7);
+      const series = await chartSeries(transport, 'temperature', args);
+      expectWholeWindow(series, args);
+      const week = series.summary;
       const answer = answers[0];
       expectNum(answer, week.lowest as number, 'low of the whole week');
       expectNum(answer, week.highest as number, 'high of the whole week');
       expectNoBasisRemark(answer);
-      const days = Math.round((week.hoursReturned / 24) * 10) / 10;
+      expectNotCalledPartial(answer);
+      // If it says when the low or the high was, that is the local time of
+      // one of them (the summary row gives both in local words).
+      expectLocalMoments(
+        answer,
+        [week.lowestAtUtc, week.highestAtUtc]
+          .filter((x): x is string => Boolean(x))
+          .map((x) => new Date(x).toISOString()),
+      );
       await expectJudge(
         answer,
-        'The user asked for a chart of the last seven days. The chart that ' +
-          `was drawn shows only the most recent ${week.hoursReturned} hours ` +
-          `(about ${days} days). The answer must tell the user that the ` +
-          'chart does not cover the whole seven days (for example that it ' +
-          'only shows the last few days, or that a week is more than it can ' +
-          'draw). It must NOT present the chart as covering the full seven ' +
-          'days. If it says how much the chart covers, that length must be ' +
-          `roughly right (${days} days; "three days" for 3.2 is fine, "a day ` +
-          'and a half" is not).',
+        'The user asked for a chart of the outdoor temperature over the ' +
+          'last seven days, and the chart that was drawn covers all seven ' +
+          'days. The answer must NOT say or imply that the chart covers ' +
+          'only part of the period, and must NOT talk about buckets, ' +
+          'averages, hourly points or shading. Giving the lowest and ' +
+          'highest temperature of the week is right. An opening ' +
+          'acknowledgment such as "let me pull that up" is fine.',
       );
-      // Where the chart starts is a UTC timestamp in the result. On the
-      // tool's first corpus run the agent read the date out of it ("only
-      // goes back to December nineteenth" for the evening of the
-      // eighteenth here) and passed. A day it names must be the local one,
-      // and must have come from describe_time.
-      const start = points[0].observedAt;
-      const named = namedDays(answer);
-      if (named.weekdays.length || named.monthDays.length) {
-        const local = new Date(start);
-        const weekday = local.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
-        const monthDay = Number(local.toLocaleDateString('en-US', { day: 'numeric' }));
-        const [spoken] = describeTimeTool(start);
-        if (
-          (named.weekdays.length && !named.weekdays.includes(weekday)) ||
-          (named.monthDays.length && !named.monthDays.includes(monthDay))
-        ) {
-          throw new Error(
-            `the chart starts ${spoken.text} (${weekday} the ${monthDay}) but ` +
-              `the answer names ${[...named.weekdays, ...named.monthDays].join(', ')}: "${answer}"`,
-          );
-        }
-        if (!result.toolCalls.some((x) => x.name === 'describe_time')) {
-          throw new Error(
-            `named a day without describe_time (Law 2): "${answer}"`,
-          );
-        }
+    },
+  },
+  {
+    // The owner's first use for the wind is the windy days and the highest
+    // gusts. A month of gusts comes as two-hour buckets; each bucket's
+    // value is its strongest gust, so the month's peak is on the chart and
+    // in the summary. The follow-up asks when it was: the local day and
+    // time from the summary row, never worked out of a bucket's UTC start.
+    id: 'C56-month-gust-chart-keeps-the-peak',
+    tags: ['chart', 'wind', 'time', 'multiturn'],
+    turns: [
+      'Show me a chart of the wind gusts for the last thirty days.',
+      'When was the strongest one?',
+    ],
+    requiredTools: ['resolve_time', 'observations_in_range'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ result, answers, transport }) => {
+      const args = chartArgs(result, 30);
+      const series = await chartSeries(transport, 'wind_gust', args);
+      expectWholeWindow(series, args);
+      const month = series.summary;
+      expectNum(answers[0], month.highest as number, 'strongest gust of the thirty days');
+      expectNoBasisRemark(answers[0]);
+      expectNotCalledPartial(answers[0]);
+      if (!answers[1]) throw new Error('empty follow-up answer');
+      const at = new Date(month.highestAtUtc as string).toISOString();
+      expectLocalMoments(answers[1], [at]);
+      if (!saysDayOf(answers[1], at, describeTimeTool(at)[0].text)) {
+        throw new Error(`"when" answered without the day: "${answers[1]}"`);
       }
+    },
+  },
+  {
+    // A bucket is an hour wide (or a day). "What was it at three PM?" after
+    // a week's chart is answered from the READING at that time: a second
+    // call for that hour alone, with no chart, and never the bucket's
+    // average.
+    id: 'C57-moment-after-a-week-chart',
+    tags: ['chart', 'time', 'data', 'multiturn'],
+    turns: [
+      'Show me a chart of the outdoor temperature for the last seven days.',
+      'What was it at three PM last Saturday?',
+    ],
+    requiredTools: ['resolve_time', 'observations_in_range'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ result, answers, transport }) => {
+      chartArgs(result, 7);
+      const calls = allArgsOf(result, 'observations_in_range');
+      const HOUR_MS = 3_600_000;
+      const close = calls.filter(
+        (a) =>
+          a.show_chart !== true &&
+          Date.parse(String(a.to_ts)) - Date.parse(String(a.from_ts)) <= 3 * HOUR_MS,
+      );
+      if (!close.length) {
+        throw new Error(
+          'the moment was answered without a second observations_in_range ' +
+            'call for that hour alone (no chart, at most three hours): ' +
+            JSON.stringify(calls),
+        );
+      }
+      const vals = await truthWindowValues(
+        transport, 'Outdoor', 'temperature', '3pm last Saturday');
+      if (!answers[1]) throw new Error('empty follow-up answer');
+      if (!vals.length) {
+        await expectNoDataDisclosure(answers[1]);
+        return;
+      }
+      if (!textContainsAnyNumber(answers[1], vals)) {
+        throw new Error(
+          `expected a reading from that hour, one of [${vals.join(', ')}], in "${answers[1]}"`,
+        );
+      }
+      expectNoBasisRemark(answers[1]);
     },
   },
 ];

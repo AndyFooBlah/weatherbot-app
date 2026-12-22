@@ -111,3 +111,62 @@ describe('thinByTime', () => {
     expect(Math.max(...gaps)).toBeLessThanOrEqual(HOUR + 25 * 60_000);
   });
 });
+
+describe('buckets', () => {
+  /** A week of hourly buckets, as observations_in_range gives a long
+   * window: value is the hour's average, with its lowest and highest. */
+  function hourlyBuckets(hours: number): Record<string, unknown>[] {
+    const rows: Record<string, unknown>[] = [
+      { ...summary, series: { points: hours, bucket_hours: 1, truncated: false } },
+    ];
+    for (let h = 0; h < hours; h++) {
+      rows.push({
+        observed_at: iso(T0 + h * HOUR),
+        value: 50,
+        basis: 'measured',
+        min_in_hour: null,
+        max_in_hour: null,
+        // One hour of the week held a peak.
+        bucket: { hours: 1, low: 49, high: h === 100 ? 64.4 : 51 },
+      });
+    }
+    return rows;
+  }
+
+  it('carries each bucket\'s lowest and highest', () => {
+    const points = toChartPoints(hourlyBuckets(168), 'observed_at', 'value');
+    expect(points).toHaveLength(168);
+    expect(points[0]).toEqual({ t: T0, v: 50, lo: 49, hi: 51 });
+    expect(Math.max(...points.map((p) => p.hi ?? -Infinity))).toBe(64.4);
+  });
+
+  it('gives a gust bucket its highest only', () => {
+    const points = toChartPoints(
+      [
+        { observed_at: iso(T0), value: 31.99, bucket: { hours: 2, high: 31.99 } },
+        { observed_at: iso(T0 + 2 * HOUR), value: 12, bucket: { hours: 2, high: 12 } },
+      ],
+      'observed_at',
+      'value',
+    );
+    expect(points[0]).toEqual({ t: T0, v: 31.99, hi: 31.99 });
+  });
+
+  it('leaves a reading and an estimated hour without a range, as before', () => {
+    const rows = mixedSeries().map((r) => ({ ...r, bucket: null }));
+    const points = toChartPoints(rows, 'observed_at', 'value');
+    expect(points.every((p) => p.lo === undefined && p.hi === undefined)).toBe(true);
+    expect(points).toEqual(toChartPoints(mixedSeries(), 'observed_at', 'value'));
+  });
+
+  it('keeps the peak when buckets are thinned', () => {
+    const points = toChartPoints(hourlyBuckets(1000), 'observed_at', 'value');
+    const thinned = thinByTime(points, 100);
+    expect(thinned.length).toBeLessThanOrEqual(101);
+    expect(Math.max(...thinned.map((p) => p.hi ?? -Infinity))).toBe(64.4);
+    expect(Math.min(...thinned.map((p) => p.lo ?? Infinity))).toBe(49);
+    // The points handed in are not changed.
+    expect(points[100].hi).toBe(64.4);
+    expect(points[0].hi).toBe(51);
+  });
+});

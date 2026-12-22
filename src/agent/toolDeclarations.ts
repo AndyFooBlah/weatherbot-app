@@ -23,6 +23,15 @@ export const CHARTABLE_TOOLS = new Set<string>([
   'ask_data',
 ]);
 
+/** Parameters of a toolbox tool that the MODEL is not shown, because the
+ * app sets them itself. `max_points` (buckets for a long window) is set by
+ * the dispatcher on every chart call. Left in the model's view it is one
+ * more thing to pass wrongly: on a plain question it would turn the
+ * readings the answer needs into hour- or day-wide buckets. */
+export const APP_SET_PARAMS: Readonly<Record<string, ReadonlySet<string>>> = {
+  observations_in_range: new Set(['max_points']),
+};
+
 /** Names of the client-side tools answered locally (never forwarded to
  * the toolbox). Single source of truth for dispatcher + registries. */
 export const CLIENT_SIDE_TOOL_NAMES = ['resolve_time', 'describe_time'] as const;
@@ -122,7 +131,9 @@ function jsonTypeToGeminiType(t: string | undefined): Type {
 function mcpToFunctionDeclaration(tool: McpTool): FunctionDeclaration {
   const inputSchema = tool.inputSchema ?? { type: 'object' };
   const properties: Record<string, { type: Type; description?: string }> = {};
+  const appSet = APP_SET_PARAMS[tool.name];
   for (const [k, v] of Object.entries(inputSchema.properties ?? {})) {
+    if (appSet?.has(k)) continue;
     properties[k] = {
       type: jsonTypeToGeminiType(v?.type),
       description: v?.description,
@@ -142,7 +153,7 @@ function mcpToFunctionDeclaration(tool: McpTool): FunctionDeclaration {
     parameters: {
       type: Type.OBJECT,
       properties,
-      required: inputSchema.required ?? [],
+      required: (inputSchema.required ?? []).filter((k) => !appSet?.has(k)),
     },
     // NON_BLOCKING tells Gemini Live that the model may keep generating
     // audio output AFTER emitting the function_call, in parallel with
