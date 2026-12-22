@@ -28,7 +28,11 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join as pathJoin } from 'node:path';
-import { WEATHERBOT_LIVE_MODEL, WEATHERBOT_LIVE_MODEL_PRICE } from '../src/agent/liveModel';
+import {
+  WEATHERBOT_LIVE_MODEL,
+  WEATHERBOT_LIVE_MODEL_PRICE,
+  WEATHERBOT_LIVE_MODEL_PRICE_CHECKED_ON,
+} from '../src/agent/liveModel';
 
 // ─── Prices ─────────────────────────────────────────────────────────────
 
@@ -46,6 +50,10 @@ export interface ModelPrice {
 /** The judge's price, read from a bill of December 2026. Its key must stay
  * equal to JUDGE_MODEL in harness.ts (spend.test.ts checks). */
 const JUDGE_PRICE: ModelPrice = { textIn: 0.5, audioIn: 1.0, textOut: 3.0, audioOut: 3.0 };
+
+/** The day the Live model's prices were last read from the provider's
+ * pricing page. Printed with every run's estimate. */
+export const PRICES_CHECKED_ON = WEATHERBOT_LIVE_MODEL_PRICE_CHECKED_ON;
 
 /** The Live model's prices sit beside its id (src/agent/liveModel.ts), the
  * one file that may name it. */
@@ -272,6 +280,7 @@ export function summarize(entries: LedgerEntry[], budget: Budget | null, now: Da
 }
 
 const dollars = (n: number) => `$${n.toFixed(2)}`;
+const HOW_TO_SET = 'npm run eval:budget -- <dollars> "<who approved it and when>"';
 
 export function formatSummary(s: SpendSummary): string {
   const lines = [
@@ -292,6 +301,111 @@ export function formatSummary(s: SpendSummary): string {
   return lines.join('\n');
 }
 
+// ─── A run, and a batch before it starts ────────────────────────────────
+
+export function addTokens(a: TokenTotals, b: TokenTotals): TokenTotals {
+  return {
+    textIn: a.textIn + b.textIn,
+    audioIn: a.audioIn + b.audioIn,
+    cachedTextIn: a.cachedTextIn + b.cachedTextIn,
+    cachedAudioIn: a.cachedAudioIn + b.cachedAudioIn,
+    textOut: a.textOut + b.textOut,
+    audioOut: a.audioOut + b.audioOut,
+    reports: a.reports + b.reports,
+  };
+}
+
+const count = (n: number) => Math.round(n).toLocaleString('en-US');
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** Tokens by how they are billed, in the bill's own terms, so a day of the
+ * ledger can be laid beside a day of the billing export. */
+export function formatTokens(t: TokenTotals): string {
+  return (
+    `${count(t.textIn)} text in, ${count(t.cachedTextIn)} cached text in, ` +
+    `${count(t.textOut)} text out, ${count(t.audioOut)} audio out, ` +
+    `${count(t.audioIn + t.cachedAudioIn)} audio in`
+  );
+}
+
+/** What a set of ledger entries (one run's, one day's) comes to. */
+export interface RunTotals {
+  conversations: number;
+  /** Conversations that threw. They were billed all the same. */
+  failed: number;
+  judgeCalls: number;
+  tokens: TokenTotals;
+  usd: number;
+}
+
+export function runTotals(entries: LedgerEntry[]): RunTotals {
+  const live = liveOnly(entries);
+  return {
+    conversations: live.length,
+    failed: live.filter((e) => !e.ok).length,
+    judgeCalls: entries.length - live.length,
+    tokens: entries.reduce((t, e) => addTokens(t, e.tokens), emptyTokens()),
+    usd: sumUsd(entries),
+  };
+}
+
+export function formatRun(t: RunTotals, what = 'this run'): string {
+  const failed = t.failed ? ` (${t.failed} failed)` : '';
+  return (
+    `${what}: ${plural(t.conversations, 'conversation')}${failed}, ${plural(t.judgeCalls, 'judge call')}, ` +
+    `estimated ${dollars(t.usd)}\n` +
+    `  tokens: ${formatTokens(t.tokens)} (list prices checked ${PRICES_CHECKED_ON})`
+  );
+}
+
+/** What a batch is expected to cost, worked out before its first
+ * conversation. A guide, not a bill: retries and charts cost more. */
+export interface BatchEstimate {
+  conversations: number;
+  perConversationUsd: number;
+  usd: number;
+  /** Null when no budget is set. */
+  leftUsd: number | null;
+  fits: boolean;
+}
+
+export function estimateBatch(conversations: number, s: SpendSummary): BatchEstimate {
+  const usd = conversations * s.averageLiveUsd;
+  const leftUsd = s.budget ? s.budget.leftUsd : null;
+  return {
+    conversations,
+    perConversationUsd: s.averageLiveUsd,
+    usd,
+    leftUsd,
+    fits: leftUsd !== null && usd <= leftUsd,
+  };
+}
+
+export function formatBatch(e: BatchEstimate): string {
+  const left = e.leftUsd === null ? 'no budget is set' : `${dollars(Math.max(0, e.leftUsd))} is left in the budget`;
+  return (
+    `this run: ${plural(e.conversations, 'conversation')} planned, estimated ${dollars(e.usd)} ` +
+    `at $${e.perConversationUsd.toFixed(3)} each before retries; ${left}`
+  );
+}
+
+/** Throws when a batch should not start: a batch that cannot finish
+ * inside the budget is money spent on half an answer. */
+export function assertBatchFits(e: BatchEstimate): void {
+  if (e.leftUsd === null) {
+    throw new BudgetError(
+      'No eval budget is set. Each eval conversation is a paid Live session, so the driver ' +
+        `will not open one until a budget exists. Set one with: ${HOW_TO_SET}`,
+    );
+  }
+  if (!e.fits) {
+    throw new BudgetError(
+      `Not started: ${formatBatch(e)}. Run fewer cases, or stop here: ` +
+        `a further budget is the owner's to approve (${HOW_TO_SET}).`,
+    );
+  }
+}
+
 // ─── The guard ──────────────────────────────────────────────────────────
 
 /** The driver stopped before spending. Not a failure of the case. */
@@ -301,8 +415,6 @@ export class BudgetError extends Error {
     this.name = 'BudgetError';
   }
 }
-
-const HOW_TO_SET = 'npm run eval:budget -- <dollars> "<who approved it and when>"';
 
 /** Throws when the next call of this kind does not fit in the budget. */
 export function assertRoom(entries: LedgerEntry[], budget: Budget | null, kind: SpendKind): void {
@@ -329,6 +441,8 @@ export interface SpendGuard {
   record(entry: Omit<LedgerEntry, 'at' | 'run' | 'usdTokens' | 'usd'>): LedgerEntry;
   /** The totals as of now. */
   summary(): SpendSummary;
+  /** What this process has spent so far. */
+  run(): RunTotals;
 }
 
 export interface LedgerSpendOptions {
@@ -379,7 +493,7 @@ export function ledgerSpend(opts: LedgerSpendOptions = {}): SpendGuard {
   const env = opts.env ?? process.env;
   const dir = opts.dir ?? spendDir(env);
   const now = opts.now ?? (() => new Date());
-  const run = opts.run ?? env.EVAL_RUN_ID ?? `${now().toISOString()}-${process.pid}`;
+  const runId = opts.run ?? env.EVAL_RUN_ID ?? `${now().toISOString()}-${process.pid}`;
   return {
     check(kind) {
       assertRoom(readLedger(dir), readBudget(dir, env), kind);
@@ -388,7 +502,7 @@ export function ledgerSpend(opts: LedgerSpendOptions = {}): SpendGuard {
       const usdTokens = usdOfTokens(partial.tokens, partial.model);
       const entry: LedgerEntry = {
         at: now().toISOString(),
-        run,
+        run: runId,
         ...partial,
         usdTokens: Number(usdTokens.toFixed(6)),
         usd: Number(countedUsd(partial.kind, usdTokens).toFixed(6)),
@@ -403,6 +517,9 @@ export function ledgerSpend(opts: LedgerSpendOptions = {}): SpendGuard {
     },
     summary() {
       return summarize(readLedger(dir), readBudget(dir, env), now());
+    },
+    run() {
+      return runTotals(readLedger(dir).filter((e) => e.run === runId));
     },
   };
 }
@@ -434,6 +551,9 @@ export function memorySpend(
     },
     summary() {
       return summarize(entries, budget, now());
+    },
+    run() {
+      return runTotals(entries);
     },
   };
 }

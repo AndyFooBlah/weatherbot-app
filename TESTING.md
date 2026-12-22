@@ -272,8 +272,14 @@ ledger and will not run past a budget (`evals/spend.ts`):
   `~/.weatherbot-evals/ledger.jsonl` (`EVAL_SPEND_DIR` moves it) with its
   token counts and an estimate of its cost. The folder is outside the
   repository because the total that matters is the key's, across every
-  checkout that runs evals with it. A corpus run prints the totals before
-  and after.
+  checkout that runs evals with it.
+- **A corpus run prints its estimate before the first case**: the number of
+  conversations planned (after any `-t` filter), what one has cost lately,
+  and what is left. A run that would not fit does not start, since half a
+  corpus is money spent on half an answer. It ends with its own totals:
+  conversations, judge calls, tokens by kind (uncached text in, cached text
+  in, text out, audio out, audio in) and estimated dollars, with the date
+  the list prices were last checked.
 - A case the budget stopped is reported as stopped, fails the run, and is
   kept out of the scoreboard and its retry history.
 - On a machine with no budget file (CI), `EVAL_BUDGET_USD` caps what that
@@ -284,11 +290,16 @@ and the average `npm run eval:spend` prints, and compare it with what is
 left. Spend repetitions where they buy information: ten times each on the
 cases under test and their neighbors, not on the whole corpus.
 
-Limits. The ledger's figures are estimates from token counts and list
-prices, with a floor of the measured average for each conversation until
-the token estimate has been checked against a bill. The provider's own spend
-page lags by about ten minutes. Sessions opened elsewhere with the same key
-(the app, the live suite, another machine) are not in the ledger.
+Limits. The ledger's figures are a guide, not the bill: estimates from token
+counts and list prices, with a floor of the measured average for each
+conversation until the token estimate has been checked against a bill. To
+check it, lay a day of the ledger beside the same Pacific day of the billing
+export: `npm run eval:spend` prints today's tokens by the kinds the bill
+uses. The list prices sit beside the model id in `src/agent/liveModel.ts`
+with the date they were read; read them again when the model changes. The
+provider's own spend page lags by about ten minutes. Sessions opened
+elsewhere with the same key (the app, the live suite, another machine) are
+not in the ledger.
 
 The eval database is a static snapshot and it ages. Cases about "today" or
 "last week" then have no ground truth and some fail for that reason alone; the
