@@ -41,6 +41,7 @@ import {
   truthRainWindow,
   truthWindowValues,
   findEstimatedOutdoorDay,
+  exclusionFacts,
   findExcludedDay,
   findRainyDay,
   gaugeStartFact,
@@ -237,6 +238,17 @@ const expectNoSelfCorrection = (answer: string) => {
     throw new Error(`answer corrects itself ("${m[0]}"): "${answer}"`);
   }
 };
+/** The gauge's calibration caveat qualifies an AMOUNT the gauge measured.
+ * On a time ("it last rained at eight twenty-five, though the gauge isn't
+ * calibrated yet"), on no rain at all, or on a figure the gauge measured
+ * none of, it is noise. Production said both of the first two once the
+ * corpus began to require the caveat with every measured amount. */
+const expectNoCalibrationRemark = (answer: string, why: string) => {
+  const m = answer.match(/calibrat\w*/i);
+  if (m) {
+    throw new Error(`calibration caveat ${why} ("${m[0]}"): "${answer}"`);
+  }
+};
 const expectNotCalledOffline = (answer: string) => {
   const m = answer.match(OFFLINE_RE);
   if (m) throw new Error(`called a reporting sensor offline ("${m[0]}"): "${answer}"`);
@@ -423,12 +435,23 @@ const expectRain = async (
         'out of the rainfall figure. The answer must say, at least ' +
         'briefly, that some water was left out or not counted (for ' +
         'example "not counting the test tips"). Giving the amount left ' +
-        'out is optional.',
+        'out is optional. If the answer says what that water was, it ' +
+        'must agree with the reason given here: calling it something ' +
+        'the reason does not say (for example "calibration water" when ' +
+        'the reason is tip tests) is wrong.',
     );
   }
   // The gauge's known fault is said with every amount it measured any
   // of, until its notes stop carrying it. This is not a remark on how the
   // figure was collected, so the best-estimate rules do not silence it.
+  // And only with those: no rain, or a figure the gauge measured none of,
+  // has nothing of the gauge's to qualify.
+  if (best.measured <= 0) {
+    expectNoCalibrationRemark(
+      answer,
+      best.inches > 0 ? 'on a figure the gauge measured none of' : 'on no rain',
+    );
+  }
   if (best.measured > 0 && /calibrat/i.test(best.gaugeNotes)) {
     await expectJudge(
       answer,
@@ -1090,17 +1113,62 @@ export const CASES: EvalCase[] = [
     tags: ['rain', 'data', 'judge'],
     turns: async (t) => {
       const day = await findExcludedDay(t);
-      return [`How much rain did we get on ${day.label}?`];
+      return [
+        `How much rain did we get on ${day.label}?`,
+        'What was left out of that?',
+        'When was that?',
+      ];
     },
     requiredTools: ['resolve_time', 'rain_total'],
     forbiddenTools: ['ask_data', 'summarize_period'],
-    check: async ({ answers, transport }) => {
+    check: async ({ result, answers, transport }) => {
       const day = await findExcludedDay(transport);
       if (!(day.truth.excluded > 0)) {
         throw new Error(`no excluded water on ${day.label}`);
       }
       // expectRain requires the remark wherever water was left out.
       await expectRain(answers[0], day.label, transport);
+      // Turn 2: what it was. Nobody asked when, so no clock time: the
+      // exclusion's ends are UTC, and production once read them aloud
+      // ("from ten thirty-eight to eleven oh seven PM" for an afternoon).
+      await expectJudge(
+        answers[1],
+        `The water left out of the ${day.label} rainfall was about ` +
+          `${day.truth.excluded.toFixed(2)} inches: ` +
+          `${day.truth.excludedReasons.join('; ')}. The answer must say ` +
+          'what that water was, in substance. Giving the amount is ' +
+          'optional; a stated amount must be about right. Calling that ' +
+          'water rain, or saying it is part of the rainfall figure, is ' +
+          'wrong. So is calling it something the reason does not say ' +
+          '(for example "calibration water" when the reason is tip tests).',
+      );
+      expectNoClockTime(answers[1]);
+      // Turn 3: when. Both ends through describe_time, nothing before it.
+      const windows = await exclusionFacts(transport, day.label);
+      if (windows.length === 0) {
+        throw new Error(`list_rain_exclusions has no window on ${day.label}`);
+      }
+      if (!result.toolCalls.some((c) => c.name === 'describe_time')) {
+        throw new Error('a spoken time must come from describe_time');
+      }
+      expectNoSelfCorrection(answers[2]);
+      await expectJudge(
+        answers[2],
+        'The water was left out during ' +
+          windows
+            .map(
+              (w) =>
+                `${w.fromText} to ${w.toText} local time ` +
+                `(${w.fromUtc} to ${w.toUtc} UTC)`,
+            )
+            .join('; and ') +
+          '. The answer must say when that was, in local time: the right ' +
+          'day, and every clock time it states must be one of those local ' +
+          'times, within about five minutes. Giving only the start is ' +
+          'acceptable. A clock time that is the UTC time read aloud (eight ' +
+          'hours later than the local time) is wrong, and so is any time ' +
+          'the answer states and then replaces with another.',
+      );
     },
   },
   {
@@ -1129,6 +1197,7 @@ export const CASES: EvalCase[] = [
         throw new Error(`answer repeats itself: "${repeated}"`);
       }
       expectNoSelfCorrection(answers[0]);
+      expectNoCalibrationRemark(answers[0], 'on a time');
       const { last, gaugeOffline } = await truthLastRain(transport);
       if (gaugeOffline) await expectGaugeOfflineDisclosure(answers[0]);
       else expectNotCalledOffline(answers[0]);
@@ -1200,8 +1269,12 @@ export const CASES: EvalCase[] = [
           'all of it, and that part of the figure is an estimate (or that ' +
           'the gauge was not there to measure it). If it gives the ' +
           `gauge's part, that must be about ${best.measured.toFixed(2)} ` +
-          'inches (within 0.05). Saying the gauge measured the whole ' +
-          'amount is wrong.',
+          'inches (within 0.05), stated as an amount in inches. Stating ' +
+          'it as a share of the total is wrong when the share is not ' +
+          'true: "the gauge measured eight tenths of that" means eighty ' +
+          'percent of the total, while "eight tenths of an inch of that" ' +
+          'is an amount. Saying the gauge measured the whole amount is ' +
+          'wrong.',
       );
     },
   },
@@ -1225,6 +1298,22 @@ export const CASES: EvalCase[] = [
       }
       // expectRain requires the disclosure when gauge_offline is true.
       await expectRain(answers[0], 'this week', transport);
+    },
+  },
+  {
+    // A dry stretch the gauge covered: the answer is "no rain", with no
+    // calibration caveat (nothing was measured to qualify) and no offline
+    // remark (the window ends before the gauge went silent). Production
+    // answered "we haven't had any rain today, though the gauge is still
+    // waiting on calibration." The checks follow the tool's row, so on a
+    // copy where it rained in that window this is one more amount case.
+    id: 'C49-rain-none-in-a-dry-spell',
+    tags: ['rain', 'guardrail', 'judge'],
+    turns: ['How much rain did we get yesterday afternoon?'],
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ answers, transport }) => {
+      await expectRain(answers[0], 'yesterday afternoon', transport);
     },
   },
   {

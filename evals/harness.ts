@@ -668,6 +668,40 @@ export async function findExcludedDay(
   );
 }
 
+export interface ExclusionFact {
+  fromUtc: string;
+  toUtc: string;
+  /** Each end as the agent should speak it (describe_time's text). */
+  fromText: string;
+  toText: string;
+  reason: string;
+}
+
+/** The exclusion windows that overlap a named period, with both ends as
+ * describe_time words them. The tool returns the ends in UTC; an answer
+ * that reads those clock times aloud is eight hours off. */
+export async function exclusionFacts(
+  transport: ToolTransport,
+  when: string,
+): Promise<ExclusionFact[]> {
+  const range = resolveTimeTool(when);
+  const rows = await callRows(transport, 'list_rain_exclusions', {
+    from_ts: range.start_utc,
+    to_ts: range.end_utc,
+  });
+  return rows.map((w) => {
+    const fromUtc = new Date(String(w.from_ts)).toISOString();
+    const toUtc = new Date(String(w.to_ts)).toISOString();
+    return {
+      fromUtc,
+      toUtc,
+      fromText: describeTimeTool(fromUtc)[0].text,
+      toText: describeTimeTool(toUtc)[0].text,
+      reason: String(w.reason),
+    };
+  });
+}
+
 /** When the current gauge started reporting, as the agent should speak
  * it: rain_total's gauge_first_reading_at through describe_time. Used to
  * catch the agent working out "installed yesterday" by itself. */

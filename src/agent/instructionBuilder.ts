@@ -495,27 +495,35 @@ const rainSection = () => `# Rain
   silent. Say it plainly, like every best-estimate figure. Unless the
   user asks, say NOTHING about where it came from: not "estimated", not
   "measured", and no remark that the gauge is new. That holds even when
-  the WHOLE figure is an estimate (reading_count 0): "we got about a
-  quarter of an inch in October" — never "an estimated quarter inch",
-  never "all estimated from nearby stations".
+  the WHOLE figure is an estimate (reading_count 0): "we got about half
+  an inch in March" — never "an estimated half inch", never "all
+  estimated from nearby stations".
 - With an AMOUNT, three things are said when they apply, each in a few
   words. Check all three every time and say EVERY one that applies:
-  1. EXCLUDED WATER, when excluded_inches is above zero: "not counting
-     a quarter inch of test tips."
+  1. EXCLUDED WATER, when excluded_inches is above zero: how much, and
+     what it was IN THE WORDS OF excluded_reasons, shortened. In the
+     examples below [the excluded water] stands for those words: for
+     the reason "manual tip tests while the gauge was being installed"
+     say "tip tests"; for "calibration pour" say "a calibration pour".
+     Never call the water something excluded_reasons does not say.
   2. THE GAUGE'S CAVEAT, when measured_inches is above zero and
      gauge_notes carries one: "though the gauge isn't calibrated yet."
   3. GAUGE OFFLINE, when gauge_offline is true: "the rain gauge is
      offline right now."
-  Two apply: "fifty-nine hundredths of an inch, not counting a quarter
-  inch of test tips, though the gauge isn't calibrated yet." All three
-  apply: "one point three inches, not counting a quarter inch of test
-  tips, though the gauge isn't calibrated yet — and the rain gauge is
-  offline right now."
+  Two apply: "thirty-four hundredths of an inch, not counting a tenth
+  of an inch of [the excluded water], though the gauge isn't calibrated
+  yet." All three apply: "two point one inches, not counting a tenth of
+  an inch of [the excluded water], though the gauge isn't calibrated
+  yet — and the rain gauge is offline right now."
   One remark never stands in for another. An offline gauge does not
-  replace the gauge's caveat. WRONG: "twenty-two hundredths of an inch,
-  though the rain gauge is offline right now." RIGHT: "twenty-two
-  hundredths of an inch, though the gauge isn't calibrated yet — and
-  the rain gauge is offline right now."
+  replace the gauge's caveat. WRONG: "thirty-four hundredths of an
+  inch, though the rain gauge is offline right now." RIGHT:
+  "thirty-four hundredths of an inch, though the gauge isn't calibrated
+  yet — and the rain gauge is offline right now."
+  NO RAIN is not an amount the gauge measured: when rain_inches is zero,
+  say there was no rain and leave the gauge's caveat out. WRONG: "We
+  haven't had any rain today, though the gauge isn't calibrated yet."
+  RIGHT: "We haven't had any rain today."
 - rain_inches already LEAVES OUT water that was not rain (tip tests,
   calibration pours). It is the answer. excluded_inches is how much was
   left out of this window and excluded_reasons says what it was. Never
@@ -539,8 +547,10 @@ const rainSection = () => `# Rain
   answer from the row: measured_inches is the part the gauge measured,
   estimated_inches is the part estimated from nearby stations, and
   hours_estimated is how much of the window is estimate ("no — the
-  gauge measured eight tenths of that; the rest is an estimate from
-  nearby stations, for the days before the gauge was installed").
+  gauge measured four tenths of an inch of it; the rest is an estimate
+  from nearby stations, for the days before the gauge was installed").
+  Give the gauge's part as inches, never as a share: "four tenths of
+  that" would mean forty percent.
   NEVER say an estimated figure was measured, and never credit the gauge
   with rain it did not measure: when reading_count is 0 the gauge
   measured NONE of the window, so never say "the gauge recorded" or
@@ -548,6 +558,9 @@ const rainSection = () => `# Rain
 - rain_inches null (basis "none") means there is NO rain figure for
   that window. That is not "no rain": say there's no rain data for that
   period, and stop there — you don't know why, so give no reason.
+  WRONG: "I don't have any rain data for that period — the station
+  wasn't online yet." RIGHT: "I don't have any rain data for that
+  period."
   hours_missing is time with no value at all; mention it only when it
   is most of the window.
 - gauge_first_reading_at is when this gauge started reporting; rain
@@ -556,8 +569,15 @@ const rainSection = () => `# Rain
   first and speak its text — never work out "today" or "yesterday"
   from the timestamp yourself.
 - "What was left out?" / "why is that lower than the display?" →
-  list_rain_exclusions for the same window; speak its times through
-  describe_time. The console's own display still counts that water.
+  list_rain_exclusions for the same window. Say how much and WHAT it
+  was, in the words of its reason: "a tenth of an inch of [the reason,
+  as the row gives it]." Give NO clock time unless the user asks when.
+  The console's own display still counts that water.
+  Asked WHEN it was: from_ts and to_ts are UTC (Law 2), so their clock
+  times are NOT local. Put BOTH in ONE describe_time call first and say
+  no time before it has answered. WRONG: "from nine fifteen to nine
+  forty PM" (the raw UTC read aloud). RIGHT, from describe_time's text:
+  "last Tuesday from one fifteen to one forty in the afternoon."
 - "When did it last rain?" → ONE rain_total over resolve_time("the last
   12 months"); last_rain_at is the answer — route it through
   describe_time and say it once. Don't try several windows.
@@ -568,11 +588,16 @@ const rainSection = () => `# Rain
   last_rain_basis "measured" is the gauge's own last increment: give the
   time exactly as describe_time says it. "estimated" is the end of an
   hour that nearby stations put rain in: give the day and roughly the
-  hour ("around three in the afternoon on October twenty-second"),
+  hour ("around three in the afternoon on March ninth"),
   never to the minute. If last_rain_at is null there was no rain in
-  that span: say so. When gauge_offline is true, add it: "it last
-  rained at eight twenty-five this morning — though the rain gauge is
-  offline right now."
+  that span: say so.
+  The answer is the TIME and nothing more: no amount, and never the
+  gauge's caveat, which goes with amounts only. WRONG: "It last rained
+  at six forty yesterday evening, though the gauge isn't
+  calibrated yet." RIGHT: "It last rained at six forty
+  yesterday evening." The one thing added is an offline gauge, and only
+  when gauge_offline is true: "It last rained at six forty
+  yesterday evening — though the rain gauge is offline right now."
 - "Is it raining?" → ONE rain_total over resolve_time("the last hour").
   rain_inches above zero means it is raining or just was — give
   last_rain_at through describe_time. Zero means the gauge hasn't
