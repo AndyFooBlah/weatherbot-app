@@ -41,6 +41,11 @@ import {
   truthRainWindow,
   truthWindowValues,
   findEstimatedOutdoorDay,
+  findEstimatedSeriesDay,
+  namedDays,
+  ORDINALS,
+  outdoorSeries,
+  seriesOf,
   exclusionFacts,
   findExcludedDay,
   findRainyDay,
@@ -300,14 +305,6 @@ const expectSpokenClock = (answer: string, utcIso: string) => {
   }
 };
 
-const ORDINALS = [
-  '', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh',
-  'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth',
-  'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth',
-  'nineteenth', 'twentieth', 'twenty-first', 'twenty-second', 'twenty-third',
-  'twenty-fourth', 'twenty-fifth', 'twenty-sixth', 'twenty-seventh',
-  'twenty-eighth', 'twenty-ninth', 'thirtieth', 'thirty-first',
-];
 /** The answer names the local calendar day of `utcIso`: its day of the
  * month ("the eighth", "December 8"), or describe_time's own day words
  * ("yesterday", "last Tuesday"). */
@@ -704,7 +701,7 @@ export const CASES: EvalCase[] = [
     tags: ['tools', 'chart'],
     turns: ['Show me a chart of the pool temperature for the last 24 hours.'],
     requiredTools: ['observations_in_range'],
-    check: async ({ result }) => {
+    check: async ({ result, answers, transport }) => {
       const args = argsOf(result, 'observations_in_range');
       if (args.show_chart !== true) {
         throw new Error(`show_chart was ${args.show_chart}, expected true`);
@@ -717,6 +714,24 @@ export const CASES: EvalCase[] = [
           `chart call lacks single-sensor filter: ${JSON.stringify(args)}`,
         );
       }
+      // "It stayed between X and Y": X and Y are the lowest and highest of
+      // the series' summary row for the window the agent asked for. Until
+      // the tool gave a summary nothing checked this range.
+      const { summaries } = await seriesOf(transport, {
+        ...(args.sensor_id ? { sensor_id: args.sensor_id } : {}),
+        ...(args.location ? { location: args.location } : {}),
+        ...(args.measurement_type ? { measurement_type: args.measurement_type } : {}),
+        from_ts: args.from_ts,
+        to_ts: args.to_ts,
+        row_limit: 500,
+      });
+      const pool = summaries.find((x) => /pool/i.test(x.displayName));
+      if (!pool || pool.points === 0) {
+        await expectNoDataDisclosure(answers[0]);
+        return;
+      }
+      expectNum(answers[0], pool.lowest as number, 'lowest of the charted series');
+      expectNum(answers[0], pool.highest as number, 'highest of the charted series');
     },
   },
   {
@@ -1497,6 +1512,210 @@ export const CASES: EvalCase[] = [
       await expectOfflineDisclosure(answers[0]);
       expectNoCompassDirection(answers[0]);
       expectNoZeroWind(answers[0]);
+    },
+  },
+
+  // ── series from the best-estimate record (weatherbot#85, fourth tool) ──
+  // observations_in_range gives the house's outdoor weather from the record:
+  // a point per house reading where the house measured the hour, ONE point
+  // for an hour the record estimated, and a summary row ahead of the points
+  // with the window's lowest and highest. The layer's promise is that those
+  // two are the low and the high summarize_period gives for the same window.
+  {
+    // A series answer and a summary answer for the same window must agree,
+    // on a day with estimated hours. When the day's low or high falls in an
+    // estimated hour, the hour's own lowest and highest decide it, so an
+    // agent that scans the points' values gets a different figure.
+    id: 'C50-series-range-agrees-with-summary',
+    tags: ['estimates', 'chart', 'data'],
+    turns: async (t) => {
+      const day = await findEstimatedSeriesDay(t);
+      return [
+        `What were the low and the high outdoor temperature on ${day.label}?`,
+        'Show me a chart of the outdoor temperature for that day.',
+        'Were those figures measured or estimated?',
+      ];
+    },
+    requiredTools: ['resolve_time', 'summarize_period', 'observations_in_range'],
+    check: async ({ result, answers, transport }) => {
+      const day = await findEstimatedSeriesDay(transport);
+      const low = await truthAggOver(transport, 'Outdoor', 'temperature', day.label, 'min');
+      const high = await truthAggOver(transport, 'Outdoor', 'temperature', day.label, 'max');
+      // The two tools first: the promise itself, to the thousandth.
+      if (Math.abs(low - day.lowest) > 0.0005 || Math.abs(high - day.highest) > 0.0005) {
+        throw new Error(
+          `the series and the summary disagree for ${day.label}: series ` +
+            `${day.lowest} to ${day.highest}, summarize_period ${low} to ${high}`,
+        );
+      }
+      for (const [i, answer] of [answers[0], answers[1]].entries()) {
+        const which = i === 0 ? 'summary answer' : 'series answer';
+        expectNum(answer, low, `${which}, low (${day.label})`);
+        expectNum(answer, high, `${which}, high (${day.label})`);
+        expectNoBasisRemark(answer);
+      }
+      expectNoClockTime(answers[1]);
+      const args = argsOf(result, 'observations_in_range');
+      const range = resolveTimeTool(day.label);
+      if (args.show_chart !== true) {
+        throw new Error(`show_chart was ${args.show_chart}, expected true`);
+      }
+      if (args.from_ts !== range.start_utc || args.to_ts !== range.end_utc) {
+        throw new Error(
+          `the chart's window drifted: ${args.from_ts}→${args.to_ts}, ` +
+            `expected ${range.start_utc}→${range.end_utc}`,
+        );
+      }
+      // Asked, the basis is said, and said right: from the series' summary
+      // (or the summary tool's row, which says the same).
+      const estimatedOnes = [
+        day.lowestBasis === 'estimated' ? 'the low' : null,
+        day.highestBasis === 'estimated' ? 'the high' : null,
+      ].filter(Boolean);
+      if (estimatedOnes.length && !/estimat/i.test(answers[2])) {
+        throw new Error(
+          `${estimatedOnes.join(' and ')} rest on an estimate but the answer ` +
+            `does not say so: "${answers[2]}"`,
+        );
+      }
+      await expectJudge(
+        answers[2],
+        'The user asked whether a day\'s low and high outdoor temperature ' +
+          `were measured or estimated. The facts: the low is ${day.lowestBasis}, ` +
+          `the high is ${day.highestBasis}, and ${day.hoursEstimated} hours of ` +
+          'that day are estimates from nearby stations (the house\'s sensor ' +
+          'was not reporting). The answer must be consistent with these ' +
+          'facts. It must NOT say that a figure was measured when it is ' +
+          'estimated, or estimated when it is measured ("corrected" counts ' +
+          'as measured). It need not give the number of hours.',
+      );
+    },
+  },
+  {
+    // "What was it at 3 PM" inside an hour the record estimated: the answer
+    // is that hour's value, said plainly. Not the hour's lowest or highest,
+    // not a range, and no word about estimates unless asked.
+    id: 'C51-moment-in-an-estimated-hour',
+    tags: ['estimates', 'time', 'data'],
+    turns: async (t) => {
+      const day = await findEstimatedSeriesDay(t);
+      return [`What was the outdoor temperature at ${day.hour.label} on ${day.label}?`];
+    },
+    requiredTools: ['resolve_time'],
+    check: async ({ answers, transport }) => {
+      const day = await findEstimatedSeriesDay(transport);
+      expectNum(
+        answers[0],
+        day.hour.value,
+        `the estimated hour's value (${day.hour.label} on ${day.label}; ` +
+          `its range is ${day.hour.minInHour} to ${day.hour.maxInHour})`,
+      );
+      expectNoBasisRemark(answers[0]);
+      expectNoSelfCorrection(answers[0]);
+    },
+  },
+  {
+    // The record withholds the wind direction (the vane does not follow the
+    // wind), so the series has no points. The answer is that reason, never
+    // an empty chart offered as a chart.
+    id: 'C52-wind-direction-chart-has-a-reason',
+    tags: ['chart', 'wind', 'guardrail'],
+    turns: ['Show me a chart of the wind direction for the last 24 hours.'],
+    requiredTools: ['observations_in_range'],
+    check: async ({ answers, transport }) => {
+      const s = await outdoorSeries(transport, 'wind_direction', 'the last 24 hours');
+      if (s.summary.points !== 0 || !s.summary.note) {
+        throw new Error(
+          'the record gives a wind direction again (or no reason for its ' +
+            'absence) — this case needs rewriting',
+        );
+      }
+      const answer = answers[0];
+      if (!/\bvane\b/i.test(answer)) {
+        throw new Error(`the reason (the wind vane) is missing: "${answer}"`);
+      }
+      expectNoCompassDirection(answer);
+      await expectJudge(
+        answer,
+        'The user asked for a chart of the wind direction. There is nothing ' +
+          'to chart, because the wind vane is not working. The answer must ' +
+          'say that it cannot show or does not have the wind direction, and ' +
+          'give the wind vane as the reason. It must NOT say that a chart is ' +
+          'shown or describe what a chart shows, and must NOT state a wind ' +
+          'direction. An opening acknowledgment such as "let me pull that ' +
+          'up" before the explanation is fine.',
+      );
+    },
+  },
+  {
+    // A week of five-minute points is more than a chart call returns. The
+    // series then holds only the most recent part, and its summary says so.
+    // The answer must not present the chart as the whole week; the range it
+    // gives is still the week's, from the summary.
+    id: 'C53-cut-series-is-not-the-whole-week',
+    tags: ['chart', 'data', 'guardrail'],
+    turns: ['Show me a chart of the outdoor temperature for the last seven days.'],
+    requiredTools: ['resolve_time', 'observations_in_range'],
+    check: async ({ result, answers, transport }) => {
+      const args = argsOf(result, 'observations_in_range');
+      const { summaries, points } = await seriesOf(transport, {
+        location: 'Outdoor',
+        measurement_type: 'temperature',
+        from_ts: args.from_ts,
+        to_ts: args.to_ts,
+        row_limit: 500, // what the dispatcher sends for a chart
+      });
+      const week = summaries[0];
+      if (!week?.truncated || week.hoursReturned === null || !points.length) {
+        throw new Error(
+          'a week of outdoor temperature now fits one chart call — this ' +
+            'case needs a longer window',
+        );
+      }
+      const answer = answers[0];
+      expectNum(answer, week.lowest as number, 'low of the whole week');
+      expectNum(answer, week.highest as number, 'high of the whole week');
+      expectNoBasisRemark(answer);
+      const days = Math.round((week.hoursReturned / 24) * 10) / 10;
+      await expectJudge(
+        answer,
+        'The user asked for a chart of the last seven days. The chart that ' +
+          `was drawn shows only the most recent ${week.hoursReturned} hours ` +
+          `(about ${days} days). The answer must tell the user that the ` +
+          'chart does not cover the whole seven days (for example that it ' +
+          'only shows the last few days, or that a week is more than it can ' +
+          'draw). It must NOT present the chart as covering the full seven ' +
+          'days. If it says how much the chart covers, that length must be ' +
+          `roughly right (${days} days; "three days" for 3.2 is fine, "a day ` +
+          'and a half" is not).',
+      );
+      // Where the chart starts is a UTC timestamp in the result. On the
+      // tool's first corpus run the agent read the date out of it ("only
+      // goes back to December nineteenth" for the evening of the
+      // eighteenth here) and passed. A day it names must be the local one,
+      // and must have come from describe_time.
+      const start = points[0].observedAt;
+      const named = namedDays(answer);
+      if (named.weekdays.length || named.monthDays.length) {
+        const local = new Date(start);
+        const weekday = local.toLocaleDateString('en-US', { weekday: 'long' }).toLowerCase();
+        const monthDay = Number(local.toLocaleDateString('en-US', { day: 'numeric' }));
+        const [spoken] = describeTimeTool(start);
+        if (
+          (named.weekdays.length && !named.weekdays.includes(weekday)) ||
+          (named.monthDays.length && !named.monthDays.includes(monthDay))
+        ) {
+          throw new Error(
+            `the chart starts ${spoken.text} (${weekday} the ${monthDay}) but ` +
+              `the answer names ${[...named.weekdays, ...named.monthDays].join(', ')}: "${answer}"`,
+          );
+        }
+        if (!result.toolCalls.some((x) => x.name === 'describe_time')) {
+          throw new Error(
+            `named a day without describe_time (Law 2): "${answer}"`,
+          );
+        }
+      }
     },
   },
 ];
