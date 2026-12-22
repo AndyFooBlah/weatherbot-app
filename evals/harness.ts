@@ -542,65 +542,13 @@ export async function judgeCheck(
 }
 
 // ─── Results recorder (scoreboard) ──────────────────────────────────────
+// Lives in scoreboard.ts; re-exported here for the corpus runner.
 
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join as pathJoin } from 'node:path';
-
-export interface CaseResult {
-  id: string;
-  tags: string[];
-  ok: boolean;
-  ms: number;
-  error?: string;
-  /** The last turn's answer. */
-  answer?: string;
-  /** Every turn's answer, so a multi-turn case can be read in full. */
-  answers?: string[];
-  trajectory?: string[];
-}
-
-const caseResults: CaseResult[] = [];
-
-export function recordCaseResult(r: CaseResult): void {
-  // Upsert by id: with vitest retry, a failed first attempt may be
-  // followed by a passing retry — the final attempt wins.
-  const i = caseResults.findIndex((x) => x.id === r.id);
-  if (i >= 0) caseResults[i] = r;
-  else caseResults.push(r);
-}
-
-/** Write evals/results/last-run.json + print a compact scoreboard. */
-export function writeScoreboard(): void {
-  if (!caseResults.length) return;
-  const dir = pathJoin(__dirname, 'results');
-  mkdirSync(dir, { recursive: true });
-  const passed = caseResults.filter((r) => r.ok).length;
-  const summary = {
-    at: new Date().toISOString(),
-    passed,
-    failed: caseResults.length - passed,
-    cases: caseResults,
-  };
-  writeFileSync(
-    pathJoin(dir, 'last-run.json'),
-    JSON.stringify(summary, null, 2),
-  );
-  const byTag = new Map<string, { p: number; f: number }>();
-  for (const r of caseResults) {
-    for (const t of r.tags) {
-      const e = byTag.get(t) ?? { p: 0, f: 0 };
-      r.ok ? e.p++ : e.f++;
-      byTag.set(t, e);
-    }
-  }
-  console.log(`\n── eval scoreboard: ${passed}/${caseResults.length} ──`);
-  for (const [t, e] of [...byTag].sort()) {
-    console.log(`  ${t.padEnd(12)} ${e.p}/${e.p + e.f}`);
-  }
-  for (const r of caseResults.filter((x) => !x.ok)) {
-    console.log(`  ✗ ${r.id}: ${r.error?.slice(0, 120)}`);
-  }
-}
+export {
+  recordCaseResult,
+  writeScoreboard,
+  type CaseResult,
+} from './scoreboard';
 
 /** Ground truth: notes of events inside a natural-language window. */
 export async function truthEventsInWindow(

@@ -12,8 +12,13 @@
 //   npm run eval:corpus              # full corpus (~10 min)
 //   npm run eval:corpus -- -t "[smoke]"   # fast gate
 //
-// retry:1 per case — live-model variance is real; failing twice is the
-// defect signal. A scoreboard lands in evals/results/last-run.json.
+// retry:1 per case — live-model variance is real, and one wobble should
+// not fail a run. But a case that needs its retry often is a fault, so the
+// scoreboard (evals/results/last-run.json) keeps each case's FIRST attempt
+// and its retry count, the run prints the cases that needed a retry, and
+// the run fails when a case that needed one today has needed one in more
+// than a fifth of its last ten runs (evals/results/history.jsonl; see
+// scoreboard.ts).
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CASES } from './cases';
@@ -47,7 +52,17 @@ describe.skipIf(!enabled)('eval corpus', () => {
     }
   }, 60_000);
 
-  afterAll(() => writeScoreboard());
+  afterAll(() => {
+    const tooOften = writeScoreboard();
+    if (tooOften.length) {
+      throw new Error(
+        'retried too often: ' +
+          tooOften
+            .map((f) => `${f.id} (${f.retriedRuns} of its last ${f.runs} runs)`)
+            .join(', '),
+      );
+    }
+  });
 
   for (const c of CASES) {
     const title = `${c.id} ${c.tags.map((t) => `[${t}]`).join('')}`;
