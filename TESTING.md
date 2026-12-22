@@ -206,9 +206,33 @@ TOOLBOX_URL=https://weatherbot-toolbox-eval-....run.app \
 
 They need an identity that may invoke the private Toolbox
 (`evals/toolboxTransport.ts`: service-account ADC, or `gcloud auth
-print-identity-token` on a laptop). Each case retries once; failing twice is
-the signal. The scoreboard is written to `evals/results/last-run.json`
-(untracked).
+print-identity-token` on a laptop).
+
+Each case retries once, so that one wobble of a live model does not fail a
+run. A case that needs its retry often is a fault all the same, and a plain
+pass count hides it: a case that failed its first attempt in three runs of
+ten once read as a pass every time. So the scoreboard keeps both attempts:
+
+- `evals/results/last-run.json` (untracked) gives each case's result, whether
+  its **first attempt** passed (`firstAttemptOk`), its retry count, and the
+  failed first attempt itself (`firstAttempt`: error, answers, tool calls),
+  so the wrong answer can be read. The top level gives `passedFirstAttempt`,
+  `retried` and `attempts`, which is the number of conversations the run
+  held.
+- The run prints `needed a retry (n): …` with each case's first-attempt
+  error, or `needed a retry: none`. Read that line after every run.
+- `evals/results/history.jsonl` (untracked) gets one line per run. **The run
+  fails** when a case that needed a retry in this run has needed one in more
+  than a fifth of its last ten runs, counting only runs that included it and
+  only once it has three runs on record. `EVAL_RETRY_SHARE_LIMIT` and
+  `EVAL_RETRY_WINDOW` change the two numbers. Once the fault is fixed the
+  case passes first time and its history no longer fails anything.
+- A first attempt that never reached an answer, because the API refused or
+  dropped the session, is listed apart and is not counted against the case.
+
+Every attempt is a paid conversation with the Live API. A full run holds
+about as many conversations as there are cases; count them before a long
+round of repeated runs.
 
 The eval database is a static snapshot and it ages. Cases about "today" or
 "last week" then have no ground truth and some fail for that reason alone; the
