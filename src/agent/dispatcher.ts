@@ -7,10 +7,12 @@
 // One dispatcher serves both runtimes: the SPA passes its Cloud-Function
 // transport, the eval harness passes a direct-toolbox transport. All the
 // behavior that protects the Gemini Live session — client-side nl2time
-// tools, UI-arg stripping, chart row capping, result-size capping, and
+// tools, UI-arg stripping, chart row capping, the local wording of every
+// timestamp a tool returns (localTimes.ts), result-size capping, and
 // invalid-tool-name self-correction — lives here so production and evals
 // exercise the identical code path.
 
+import { withLocalTimes } from './localTimes';
 import { describeTimeTool, resolveTimeTool } from './nl2timeTools';
 import { resolveToolName } from './toolNames';
 import type { ToolTransport } from './types';
@@ -120,12 +122,14 @@ export function createDispatcher(
         return `Tool "${name}" returned an error: ${result.content?.[0]?.text ?? 'unknown'}`;
       }
       // MCP convention: result.content is an array of { type, text }. For our
-      // postgres-sql tools the text is a JSON-string of the row(s). Concatenate
-      // all text parts and hand back to Gemini as-is.
-      const text = (result.content ?? [])
-        .filter((c) => c.type === 'text')
-        .map((c) => c.text)
-        .join('\n');
+      // postgres-sql tools the text is a JSON-string of the row(s). Each
+      // timestamp in a row gets its local wording put beside it (the model
+      // must never have a UTC value as the only thing to read a time from),
+      // then the parts are concatenated and handed to Gemini.
+      const text = withLocalTimes(
+        name,
+        (result.content ?? []).filter((c) => c.type === 'text').map((c) => c.text),
+      ).join('\n');
       if (!text) return '(empty result)';
 
       if (text.length > MAX_TOOL_RESULT_CHARS) {

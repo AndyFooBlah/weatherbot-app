@@ -26,12 +26,23 @@ describe('statedClocks', () => {
         'cleaning the pool filter last Wednesday at eight PM, replacing the ' +
           'batteries last Sunday at one AM, and installing a new rain gauge ' +
           'last Sunday at two thirty-eight PM.',
-      ).map((c) => [c.hour, c.half]),
+      ).map((c) => [c.hour, c.minute, c.half]),
     ).toEqual([
-      [8, 'pm'],
-      [1, 'am'],
-      [2, 'pm'],
+      [8, null, 'pm'],
+      [1, null, 'am'],
+      [2, 38, 'pm'],
     ]);
+  });
+
+  it('reads the minutes in words and in digits', () => {
+    const minutes = (s: string) => statedClocks(s).map((c) => c.minute);
+    expect(minutes('at three oh seven in the afternoon')).toEqual([7]);
+    expect(minutes('at one twelve PM')).toEqual([12]);
+    expect(minutes('at two fifty-five in the afternoon')).toEqual([55]);
+    expect(minutes('at two forty PM')).toEqual([40]);
+    expect(minutes('last Sunday at 2:38 PM')).toEqual([38]);
+    expect(minutes('at eight in the evening')).toEqual([null]);
+    expect(minutes('at ten this morning')).toEqual([null]);
   });
 
   it('reads the half from "in the evening" and from digits', () => {
@@ -39,6 +50,11 @@ describe('statedClocks', () => {
     expect(statedClocks('last Sunday at 2:38 PM')[0]).toMatchObject({ hour: 2, half: 'pm' });
     expect(statedClocks('at eight this morning')[0]).toMatchObject({ hour: 8, half: 'am' });
     expect(statedClocks('around noon')[0]).toMatchObject({ hour: 12, half: 'pm' });
+  });
+
+  it('reads "at night" by the hour', () => {
+    expect(statedClocks('last Sunday at ten thirty-eight at night')[0]).toMatchObject({ hour: 10, half: 'pm' });
+    expect(statedClocks('at two at night')[0]).toMatchObject({ hour: 2, half: 'am' });
   });
 
   it('does not take the next clock\'s half for its own', () => {
@@ -132,9 +148,53 @@ describe('momentFaults', () => {
     expect(
       momentFaults('It was last Sunday from two thirty-eight to three oh seven in the afternoon.', [GAUGE, WINDOW_END]),
     ).toEqual([]);
+    // Both ends are the UTC clock read aloud, and both are named.
+    const utcRead = momentFaults('That was from ten thirty-eight to eleven oh seven PM.', [GAUGE, WINDOW_END]);
+    expect(utcRead).toHaveLength(2);
+    expect(utcRead[0]).toMatch(/ten thirty-eight/);
+    expect(utcRead[1]).toMatch(/eleven oh seven pm/);
+  });
+
+  it('fails a UTC hour said "at night", and a UTC part of the day', () => {
+    // Two real answers about a gauge that started at 2:38 PM local.
     expect(
-      momentFaults('That was from ten thirty-eight to eleven oh seven PM.', [GAUGE, WINDOW_END]),
-    ).toEqual(['states a clock time that is not local ("eleven oh seven pm")']);
+      momentFaults('It started reporting last Sunday at ten thirty-eight at night.Sorry, that was two thirty-eight in the afternoon last Sunday.', [GAUGE]),
+    ).toEqual([
+      'states a clock time that is not local ("ten thirty-eight at night")',
+      'says "night", which fits none of the local times',
+      'takes something back ("sorry")',
+    ]);
+    expect(
+      momentFaults('It started reporting on Sunday evening.Actually, it was last Sunday at two thirty-eight in the afternoon.', [GAUGE]),
+    ).toEqual([
+      'says "evening", which fits none of the local times',
+      'takes something back ("actually")',
+    ]);
+  });
+
+  it('holds stated minutes to within ten of the moment', () => {
+    expect(momentFaults('It started reporting last Sunday at two forty in the afternoon.', [GAUGE])).toEqual([]);
+    expect(
+      momentFaults('It was installed last Sunday at two fifty-five in the afternoon.', [GAUGE]),
+    ).toEqual(['states a clock time that is not local ("two fifty-five in the afternoon")']);
+    // Minutes carry across the hour: 2:55 for a moment at 3:02 is sound.
+    expect(momentFaults('at two fifty-five in the afternoon last Sunday', ['2026-12-20T23:02:00Z'])).toEqual([]);
+  });
+
+  it('reads both ends of a span', () => {
+    expect(
+      statedClocks('It was last Sunday from one thirty-eight to three oh seven in the afternoon.').map((c) => [c.hour, c.minute]),
+    ).toEqual([[1, 38], [3, 7]]);
+    // A real answer: the window began at 2:38, not 1:38.
+    expect(
+      momentFaults('It was last Sunday from one thirty-eight to three oh seven in the afternoon.', [GAUGE, WINDOW_END]),
+    ).toHaveLength(1);
+    expect(
+      momentFaults('It was last Sunday afternoon between two thirty-eight and three oh seven.', [GAUGE, WINDOW_END]),
+    ).toEqual([]);
+    // Quantities in a range are not clocks.
+    expect(statedClocks('It went from twelve to nine degrees, and from ten percent to two.')).toEqual([]);
+    expect(statedClocks('between forty-two point eight and sixty-four')).toEqual([]);
   });
 
   it('lets a time past the half hour round up', () => {

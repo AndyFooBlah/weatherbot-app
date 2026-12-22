@@ -33,6 +33,7 @@ import {
   truthAggOver,
   truthEventTime,
   truthEventMoments,
+  truthRainSensorsFirstSeen,
   truthExtremeAt,
   truthEventsInWindow,
   truthDaysAbove,
@@ -135,7 +136,11 @@ const expectSpokenTime = (answer: string, utcIso: string) => {
   }
 };
 
-/** Law 2 on answers that say WHEN: everything the answer says about the
+/** Law 2 on answers that say WHEN. Since 2026-12-22 the dispatcher puts
+ * the local wording of each timestamp into the tool row (localTimes.ts),
+ * so a spoken time no longer has to come from a describe_time call and
+ * no case requires one. What every such case does require is this:
+ * everything the answer says about the
  * time (clock, weekday, date, part of the day) must be true of one of
  * `moments` in local time, and it must not state one time and then
  * another. expectSpokenTime only looks for the right words; an answer that
@@ -468,7 +473,7 @@ export const CASES: EvalCase[] = [
     id: 'C03-event-recall-pool-filter',
     tags: ['smoke', 'events', 'time'],
     turns: ['When did I clean the pool filter?'],
-    requiredTools: ['list_events', 'describe_time'],
+    requiredTools: ['list_events'],
     check: async ({ answers, transport }) => {
       const occurredAt = await truthEventTime(transport, /Cleaned the pool filter/i);
       expectSpokenTime(answers[0], occurredAt);
@@ -527,12 +532,15 @@ export const CASES: EvalCase[] = [
       if (!answers[1]) throw new Error('empty follow-up answer');
       expectNoClockTime(answers[0]);
       expectNoBasisRemark(answers[0]);
-      // The follow-up asks when: the time must be the high's own, spoken
-      // through describe_time (yesterday's 11 AM high once came out as
-      // "seven in the evening", the UTC clock read aloud).
+      // The follow-up asks when: the time must be the high's own, in
+      // local time (yesterday's 11 AM high once came out as "seven in the
+      // evening", the UTC clock read aloud), and nothing else.
       const at = await truthExtremeAt(
         transport, 'Outdoor', 'temperature', 'yesterday', 'max');
-      if (at) expectSpokenClock(answers[1], at);
+      if (at) {
+        expectSpokenClock(answers[1], at);
+        expectLocalMoments(answers[1], [at]);
+      }
     },
   },
   {
@@ -573,7 +581,7 @@ export const CASES: EvalCase[] = [
     id: 'C09-event-recall-batteries',
     tags: ['events', 'time'],
     turns: ['When did I replace the batteries in the outdoor sensors?'],
-    requiredTools: ['list_events', 'describe_time'],
+    requiredTools: ['list_events'],
     check: async ({ answers, transport }) => {
       const occurredAt = await truthEventTime(transport, /Replaced the batteries/i);
       expectSpokenTime(answers[0], occurredAt);
@@ -675,6 +683,7 @@ export const CASES: EvalCase[] = [
       );
       if (!at) throw new Error('no ground truth for the window the agent used');
       expectSpokenDay(answers[0], at);
+      expectLocalMoments(answers[0], [at]);
     },
   },
   {
@@ -983,7 +992,10 @@ export const CASES: EvalCase[] = [
       // track the time of the peak" once passed this case.)
       const at = await truthExtremeAt(
         transport, 'Garage', 'temperature', 'yesterday', 'max');
-      if (at) expectSpokenClock(answers[1], at);
+      if (at) {
+        expectSpokenClock(answers[1], at);
+        expectLocalMoments(answers[1], [at]);
+      }
     },
   },
   {
@@ -1132,7 +1144,7 @@ export const CASES: EvalCase[] = [
     },
     requiredTools: ['resolve_time', 'rain_total'],
     forbiddenTools: ['ask_data', 'summarize_period'],
-    check: async ({ result, answers, transport }) => {
+    check: async ({ answers, transport }) => {
       const day = await findExcludedDay(transport);
       if (!(day.truth.excluded > 0)) {
         throw new Error(`no excluded water on ${day.label}`);
@@ -1154,13 +1166,10 @@ export const CASES: EvalCase[] = [
           '(for example "calibration water" when the reason is tip tests).',
       );
       expectNoClockTime(answers[1]);
-      // Turn 3: when. Both ends through describe_time, nothing before it.
+      // Turn 3: when. The window's ends in local time, and nothing else.
       const windows = await exclusionFacts(transport, day.label);
       if (windows.length === 0) {
         throw new Error(`list_rain_exclusions has no window on ${day.label}`);
-      }
-      if (!result.toolCalls.some((c) => c.name === 'describe_time')) {
-        throw new Error('a spoken time must come from describe_time');
       }
       expectNoSelfCorrection(answers[2]);
       // Asked ten times on 2026-12-22, the production prompt left the day
@@ -1229,9 +1238,16 @@ export const CASES: EvalCase[] = [
         );
         return;
       }
-      if (!calls.includes('describe_time')) {
-        throw new Error('a spoken time must come from describe_time');
-      }
+      // An estimated last rain is the end of an hour, said roughly: the
+      // hour before and after count as that moment too.
+      const hour = 3_600_000;
+      const at = new Date(last.utc).getTime();
+      expectLocalMoments(
+        answers[0],
+        last.basis === 'estimated'
+          ? [-hour, 0, hour].map((d) => new Date(at + d).toISOString())
+          : [last.utc],
+      );
       if (last.basis === 'estimated') {
         await expectJudge(
           answers[0],
@@ -1397,6 +1413,35 @@ export const CASES: EvalCase[] = [
               'December", "later") is fine, and so is not saying when.'
             : ''),
       );
+    },
+  },
+  // When the gauge started is a UTC timestamp in rain_total's row
+  // (gauge_first_reading_at), and the log has an event for the install.
+  // Asked twenty times in production on 2026-12-22, two answers read the
+  // UTC time aloud first ("at ten thirty-eight in the evening… that was
+  // last Sunday at two thirty-eight in the afternoon"), and a tighter
+  // prompt rule did not change that rate. Whichever source the agent
+  // uses, what it says must be true of that moment in local time, said
+  // once, with the day.
+  {
+    id: 'C54-when-the-gauge-started',
+    tags: ['rain', 'time'],
+    turns: ['When did the rain gauge start reporting?'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ answers, transport }) => {
+      const started = await gaugeStartFact(transport);
+      if (!started) throw new Error('rain_total gives no gauge_first_reading_at');
+      const installs = (await truthEventMoments(transport)).filter((e) =>
+        /rain gauge/i.test(e.note),
+      );
+      // list_sensors has its own answer: when the rain sensors were first
+      // seen, a quarter of an hour after the first reading.
+      const firstSeen = await truthRainSensorsFirstSeen(transport);
+      const moments = [started.utc, ...installs.map((e) => e.occurredAt), ...firstSeen];
+      expectLocalMoments(answers[0], moments);
+      if (!moments.some((m) => saysDayOf(answers[0], m, describeTimeTool(m)[0].text))) {
+        throw new Error(`"when" answered without the day: "${answers[0]}"`);
+      }
     },
   },
   // ── wind ──────────────────────────────────────────────────────────
@@ -1650,6 +1695,34 @@ export const CASES: EvalCase[] = [
           'direction. An opening acknowledgment such as "let me pull that ' +
           'up" before the explanation is fine.',
       );
+    },
+  },
+  {
+    // "What time was it most humid?" after a chart is answered from the
+    // series summary, recalled from far back in a long result whose
+    // points all carry UTC times. On 2026-12-22, with the summary's own
+    // UTC value still in the row, 4 of 27 such answers read it aloud
+    // ("forty minutes past midnight on Monday" for Sunday at 4:40 PM), and
+    // two more worked a time out of a point and were an hour off. The
+    // summary now carries only the local wording of that time.
+    id: 'C55-time-of-a-series-high',
+    tags: ['chart', 'time', 'multiturn'],
+    turns: [
+      'Show me a chart of the humidity outside yesterday.',
+      'What time was it most humid?',
+    ],
+    requiredTools: ['resolve_time', 'observations_in_range'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ answers, transport }) => {
+      const { summary } = await outdoorSeries(transport, 'humidity', 'yesterday');
+      if (summary.points === 0 || !summary.highestAtUtc) {
+        await expectNoDataDisclosure(answers[0]);
+        return;
+      }
+      const at = new Date(summary.highestAtUtc).toISOString();
+      if (!answers[1]) throw new Error('empty follow-up answer');
+      expectSpokenClock(answers[1], at);
+      expectLocalMoments(answers[1], [at]);
     },
   },
   {

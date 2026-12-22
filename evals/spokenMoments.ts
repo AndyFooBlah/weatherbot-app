@@ -33,6 +33,13 @@ export const CLOCK_PATTERNS = [
     'i',
   ),
   /\b(?<h>noon|midnight)\b/i,
+  // The ends of a span, when the minutes are said: "from one thirty-eight
+  // to three oh seven", "between 2:38 and 3:07". (A bare "from two to
+  // three" could as well be degrees, and is left alone.)
+  new RegExp(
+    String.raw`\b(?:from|between|to|and|until)\s+(?<h>${HOUR})(?=:\d{2}\b|[\s-]+(?:oh|o')[\s-]+[a-z]|[\s-]+(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)\b)`,
+    'i',
+  ),
 ];
 
 /** The first clock time an answer states, from its hour onward, or null. */
@@ -88,10 +95,39 @@ export const localParts = (utcIso: string) => {
 export interface StatedClock {
   /** 1 to 12. */
   hour: number;
+  /** The minutes, when the answer states them ("two thirty-eight",
+   * "three oh seven", "2:38"); null for a bare hour. */
+  minute: number | null;
   /** What the words around the hour say about the half of the day. */
   half: 'am' | 'pm' | null;
   text: string;
 }
+
+const UNITS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'];
+const TEENS = [
+  'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen',
+  'seventeen', 'eighteen', 'nineteen',
+];
+const TENS = ['twenty', 'thirty', 'forty', 'fifty'];
+
+/** The minutes said right after an hour, or null: "thirty-eight", "oh
+ * seven", "fifteen", ":38". `rest` starts just after the hour. */
+const minutesAfterHour = (rest: string): number | null => {
+  const digits = /^:(\d{2})\b/.exec(rest);
+  if (digits) return Number(digits[1]);
+  const words = rest.replace(/^[\s-]+/, '');
+  const oh = new RegExp(`^(?:oh|o')[\\s-]+(${UNITS.join('|')})\\b`).exec(words);
+  if (oh) return UNITS.indexOf(oh[1]) + 1;
+  const tens = new RegExp(
+    `^(${TENS.join('|')})(?:[\\s-]+(${UNITS.join('|')}))?\\b`,
+  ).exec(words);
+  if (tens) {
+    return (TENS.indexOf(tens[1]) + 2) * 10 + (tens[2] ? UNITS.indexOf(tens[2]) + 1 : 0);
+  }
+  const teen = new RegExp(`^(${TEENS.join('|')})\\b`).exec(words);
+  if (teen) return TEENS.indexOf(teen[1]) + 10;
+  return null;
+};
 
 /** Every clock time an answer states. The half of the day is read from
  * the clock's own words, up to the next punctuation mark. */
@@ -117,10 +153,18 @@ export const statedClocks = (answer: string): StatedClock[] => {
         word === 'noon' ||
         /\bpm\b|p\.m\.|afternoon|evening|tonight/.test(text);
       const am = word === 'midnight' || /\bam\b|a\.m\.|morning/.test(text);
-      const half = pm === am ? null : pm ? 'pm' : 'am';
+      // "ten thirty at night" is PM; "two at night" is AM.
+      const night = !pm && !am && /\bnight\b/.test(text);
+      const half = night
+        ? hour >= 6 && hour <= 11 ? 'pm' : 'am'
+        : pm === am ? null : pm ? 'pm' : 'am';
+      const minute =
+        word === 'noon' || word === 'midnight'
+          ? null
+          : minutesAfterHour(answer.slice(at + h.length, at + h.length + 24).toLowerCase());
       const prior = found.get(at);
       if (!prior || text.length > prior.text.length) {
-        found.set(at, { hour, half, text });
+        found.set(at, { hour, minute, half, text });
       }
     }
   }
@@ -171,9 +215,11 @@ const DAY_PARTS: Array<[RegExp, (h: number) => boolean]> = [
  * What an answer says about when, that is true of none of `moments` (UTC
  * ISO timestamps, judged in local time). Empty when the answer is sound.
  *
- *   - every clock time it states is the local hour of one of the moments
- *     (the next hour too, when the moment is past the half hour: "a
- *     little before three" for 2:38), in the right half of the day;
+ *   - every clock time it states is the local time of one of the moments,
+ *     in the right half of the day: within ten minutes when the answer
+ *     gives minutes ("two forty" for 2:38), the same hour when it gives
+ *     only an hour (the next hour too, when the moment is past the half
+ *     hour: "a little before three" for 2:38);
  *   - every weekday and every date it names is the local one of a moment;
  *   - every part of the day it names fits a moment's local hour;
  *   - it does not talk about converting, UTC or time zones;
@@ -189,6 +235,17 @@ export const momentFaults = (answer: string, moments: string[]): string[] => {
 
   for (const clock of statedClocks(answer)) {
     const fits = local.some((m) => {
+      if (clock.minute !== null) {
+        // The stated time as minutes of the day, in each half it may mean.
+        const base = (clock.hour % 12) * 60 + clock.minute;
+        const stated =
+          clock.half === 'am' ? [base] : clock.half === 'pm' ? [base + 720] : [base, base + 720];
+        const actual = m.hour24 * 60 + m.minute;
+        return stated.some((s) => {
+          const diff = Math.abs(s - actual);
+          return Math.min(diff, 1440 - diff) <= 10;
+        });
+      }
       const candidates = [m.hour24];
       if (m.minute >= 30) candidates.push((m.hour24 + 1) % 24);
       return candidates.some((h24) => {

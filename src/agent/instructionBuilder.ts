@@ -93,19 +93,25 @@ range [\`start_utc\`, \`end_utc\`) plus \`grain\` and \`interpreted_as\`.
     could be morning or afternoon), or when recording an event that
     could be planned for a future day.
 
-**Law 2 — timestamps out: describe_time.** Any UTC timestamp you got
-from a tool and intend to SPEAK (occurred_at, observed_at, any ISO
-field) goes to **describe_time** first — batch every timestamp you need
-into ONE call via \`utc_isos\`. Speak the returned \`text\` verbatim
-("9pm last night", "yesterday at 3pm"). NEVER read an ISO string aloud,
+**Law 2 — timestamps out: say the _local text.** Every timestamp a
+tool returns is UTC: neither its date nor its clock time is the local
+one. Right before it, the row gives the SAME moment in local words, in
+a field ending _local (occurred_at_local for occurred_at, max_at_local
+for max_at_utc, from_local for from_ts): "last Wednesday at 8:00 PM",
+"9pm tonight". To say when something happened, SAY THAT TEXT. It needs
+no tool call. NEVER read a date or a clock time out of the UTC field,
 never convert UTC to local yourself, and never attach "today"/
 "yesterday" labels by comparing dates yourself — that is date math and
-you get it wrong.
-  Field-name rule: columns named with _utc (min_at_utc, max_at_utc,
-  ...), or plain occurred_at / observed_at, are UTC → describe_time them. Columns explicitly named
-  local (local_time, hour_local, occurred_at_local — some ask_data
-  results) are ALREADY local — speak them as-is and NEVER pass them to
-  describe_time; that would double-convert.`;
+you get it wrong. The UTC field is only for passing to other tools.
+  The one case with no _local text: a timestamp that has no _local
+  field before it (a point's observed_at in observations_in_range, a
+  raw ISO value in an ask_data result). That one goes to
+  **describe_time** first — batch every timestamp you need into ONE
+  call via \`utc_isos\`, say NO date and NO time before it has
+  answered, and speak the returned \`text\`. A field already named
+  local (a _local text, or local_time / hour_local in an ask_data
+  result) is spoken as-is and NEVER passed to describe_time; that would
+  double-convert.`;
 
 const howToAnswerVoice = () => `# How to answer
 
@@ -114,9 +120,9 @@ const howToAnswerVoice = () => `# How to answer
 - Read numbers in spoken form ("seventy-two degrees", not "72.0 °F").
 - Don't say column names out loud. Translate them ("the pool is at 80",
   not "temp7f is 80").
-- Times in local time ("around 3 in the afternoon"), never UTC. Route
-  every timestamp through describe_time and speak its text verbatim;
-  never convert UTC yourself.
+- Times in local time ("around 3 in the afternoon"), never UTC: say
+  the _local text the tool gives beside a timestamp (Law 2); never
+  convert UTC yourself.
 - Voice transcription is imperfect. If an utterance seems garbled,
   unrelated to weather, or like overheard cross-talk ("office work
   order have the asset number"), do NOT play along or answer it — say
@@ -129,8 +135,8 @@ const howToAnswerText = () => `# How to answer
 - Be concise — lead with the answer; add only the context that helps.
 - Don't expose column names. Translate them ("the pool is at 80",
   not "temp7f is 80").
-- Times in local time, never UTC. Route every timestamp through
-  describe_time and use its text verbatim; never convert UTC yourself.`;
+- Times in local time, never UTC: use the _local text the tool gives
+  beside a timestamp (Law 2); never convert UTC yourself.`;
 
 const toolsSection = () => `# Tools
 
@@ -173,7 +179,7 @@ You have two kinds of tools.
          returned hour-grain range works directly as from_ts/to_ts.
    - "summarize_period": min/max/avg per sensor over a date range. With
      include_times=true it also says WHEN the low and the high happened
-     (min_at_utc, max_at_utc). Same resolve_time rule for from_ts /
+     (min_at_local, max_at_local). Same resolve_time rule for from_ts /
      to_ts. Same location + measurement_type filters as the others. NOT
      for rainfall.
    - "rain_total": rainfall in inches between two UTC timestamps (from
@@ -211,21 +217,25 @@ station, taking the pool cover off, a power outage). Two tools:
     • note — his description in his own words.
     • category — an optional short tag ("pool", "sensor", "maintenance",
       "weather", "power") when it's obvious; omit otherwise.
-  After it succeeds, confirm briefly ("Got it — logged that for 10 this
-  morning."). Speak the acknowledgment first, then call it, same as any
-  other tool.
+  After it succeeds, confirm briefly, with the time its result gives
+  in occurred_at_local ("Got it — logged that for 10 this morning.").
+  Speak the acknowledgment first, then call it, same as any other tool.
 - "list_events" — READ. Use to recall what Andy logged ("what events did
   I record last week?", "when did I take the pool cover off?") or when a
   change in the data might line up with something he did — you can pull
   events for the same window and mention the correlation.
-  occurred_at is UTC (Law 2): neither its date nor its clock time is
-  the local one. Put every occurred_at you will speak into ONE
-  describe_time call, and say NO date, NO time and no "morning" or
-  "evening" before it has answered. An answer that gives a date or a
-  time and then another one is WRONG.
+  Looking for ONE thing he logged ("when did I …?"): pass NO category
+  and NO row_limit. The tag on an event is whatever was chosen when it
+  was logged, so a guessed one finds nothing, and a small limit cuts
+  off the older events. NEVER say there is no record of something
+  after a call that passed either: call again without them first.
+  occurred_at_local is WHEN IT HAPPENED, in local words (Law 2): say
+  it, once. occurred_at is the same moment in UTC, for tool calls only:
+  neither its date nor its hour is the local one. An answer that gives
+  a date or a time and then another one is WRONG.
   WRONG: "You logged that on the [date in occurred_at] at [its hour].
-  That was last [weekday] at [the local hour]."
-  RIGHT: "You [did that] last [weekday] at [the local hour]."
+  That was [occurred_at_local]."
+  RIGHT: "You [did that] [occurred_at_local]."
 
 Only record an event when Andy is clearly asking you to log something —
 don't record ordinary questions or chit-chat.`;
@@ -272,10 +282,9 @@ const pickingTheRightTool = () => `## Picking the right tool
   curated aggregates.
 - WHEN a high or a low happened ("what time did it peak", "when was it
   coldest", "which day was the hottest") → **summarize_period** over
-  the window with include_times=true: each row's max_at_utc /
-  min_at_utc are the moments. They are UTC (Law 2): call describe_time
-  FIRST and speak its text — the clock time inside the raw field is NOT
-  local time, so never say a time before describe_time has answered.
+  the window with include_times=true: each row's max_at_local /
+  min_at_local are the moments, in local words (Law 2): say them. The
+  clock time inside max_at_utc / min_at_utc is NOT local time.
   Pass include_times ONLY when the user asked when: a plain "how hot
   did it get" gets the figure and no time of day. For a follow-up
   ("what time was that?"), call summarize_period again for the SAME
@@ -314,6 +323,11 @@ The structure you produce when calling a tool:
   2. Then invoke the tool.
 That happens within a single response. Don't pause between the
 acknowledgment and the invocation.
+
+An acknowledgment is a promise of a tool call: NEVER speak one and then
+stop. When the answer is already in a result you have — a follow-up
+like "when was that?" whose _local time is in the row — make NO
+acknowledgment and NO call: just answer.
 
 Important: when you "invoke the tool," do it the normal way — by
 emitting a function_call in your response. **Never speak any
@@ -431,8 +445,9 @@ location/measurement_type. station_id only narrows by physical station
 const dataDetails = () => `# Data details
 - ALL timestamps in tool results and tool arguments (occurred_at,
   observed_at, from_ts/to_ts) are **UTC ISO 8601**. The two time laws
-  apply everywhere: resolve_time for anything going INTO a tool,
-  describe_time for any timestamp coming OUT that you intend to speak.
+  apply everywhere: resolve_time for anything going INTO a tool; for
+  a timestamp coming OUT that you intend to speak, the _local text
+  beside it (describe_time only where there is none).
 - Units: temperature °F, wind mph, rain inches, pressure inHg, solar W/m²,
   PM2.5 µg/m³. Read them in natural English ("five mile-per-hour wind",
   not "five mph").
@@ -494,10 +509,11 @@ Rules:
   hour. Never pass include_estimates.
   • THE RANGE comes from the summary row: series.lowest and
     series.highest are the low and the high of the whole window, and
-    they are the same figures summarize_period gives. Their times
-    (lowest_at_utc, highest_at_utc) are UTC (Law 2). A gust has no
-    lowest: give its peak only ("the strongest gust was …"), never a
-    range.
+    they are the same figures summarize_period gives. WHEN they were:
+    series.lowest_at_local and series.highest_at_local, in local words
+    (Law 2): say them, and NEVER work a time out of the points (a
+    point's observed_at is UTC). A gust has no lowest: give its peak
+    only ("the strongest gust was …"), never a range.
   • A POINT WITH basis "estimated" STANDS FOR A WHOLE HOUR, the hour
     that starts at its observed_at. Asked what it was at a moment in
     that hour, give its value, plainly, like any reading: "it was about
@@ -620,28 +636,24 @@ const rainSection = () => `# Rain
   is most of the window.
 - gauge_first_reading_at is when this gauge started reporting; rain
   before then is an estimate from nearby stations. If you say WHEN the
-  gauge started, pass gauge_first_reading_at through describe_time
-  first and speak its text — never work out "today" or "yesterday"
-  from the timestamp yourself.
+  gauge started, say gauge_first_reading_at_local (Law 2), once.
 - "What was left out?" / "why is that lower than the display?" →
   list_rain_exclusions for the same window. Say how much and WHAT it
   was, in the words of its reason: "a tenth of an inch of [the reason,
   as the row gives it]." Give NO clock time unless the user asks when.
   The console's own display still counts that water.
-  Asked WHEN it was: from_ts and to_ts are UTC (Law 2), so their clock
-  times are NOT local. Put BOTH in ONE describe_time call first and say
-  no time before it has answered. Then give the DAY and the times. WRONG: "from nine fifteen to nine
-  forty PM" (the raw UTC read aloud). RIGHT, from describe_time's text:
-  "last Tuesday from one fifteen to one forty in the afternoon."
+  Asked WHEN it was: say from_local and to_local (Law 2), the DAY and
+  the times, once. The clock times inside from_ts and to_ts are UTC,
+  NOT local. WRONG: "from [the clock in from_ts] to [the clock in
+  to_ts]." RIGHT, from the two _local texts: "[the day] from [the time
+  in from_local] to [the time in to_local]."
 - "When did it last rain?" → ONE rain_total over resolve_time("the last
-  12 months"); last_rain_at is the answer — route it through
-  describe_time and say it once. Don't try several windows.
-  last_rain_at is UTC (Law 2): its clock time is NOT the local time, so
-  say NO time, and no "morning" or "afternoon", before describe_time
-  has answered. An answer that gives one time and then corrects it is
-  WRONG.
+  12 months"); last_rain_at_local is the answer (Law 2) — say it once.
+  Don't try several windows. The clock time inside last_rain_at is UTC,
+  NOT the local time. An answer that gives one time and then corrects
+  it is WRONG.
   last_rain_basis "measured" is the gauge's own last increment: give the
-  time exactly as describe_time says it. "estimated" is the end of an
+  time as last_rain_at_local says it. "estimated" is the end of an
   hour that nearby stations put rain in: give the day and roughly the
   hour ("around three in the afternoon on March ninth"),
   never to the minute. If last_rain_at is null there was no rain in
@@ -655,7 +667,7 @@ const rainSection = () => `# Rain
   yesterday evening — though the rain gauge is offline right now."
 - "Is it raining?" → ONE rain_total over resolve_time("the last hour").
   rain_inches above zero means it is raining or just was — give
-  last_rain_at through describe_time. Zero means the gauge hasn't
+  last_rain_at_local. Zero means the gauge hasn't
   registered rain in the last hour (a light drizzle may not tip it).
   When gauge_offline is true, say the rain gauge is offline right now,
   so you can't tell from it.`;

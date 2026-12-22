@@ -68,13 +68,15 @@ const RESOLVE_TIME_DECL: FunctionDeclaration = {
 const DESCRIBE_TIME_DECL: FunctionDeclaration = {
   name: 'describe_time',
   description:
-    'Convert UTC timestamp(s) from tool results into natural spoken ' +
-    'phrases in the user\'s local time ("9pm last night", "yesterday at ' +
-    '3pm"). ALWAYS call this before speaking any timestamp you got from ' +
-    'a tool (occurred_at, observed_at, or any other UTC field) — never ' +
-    'read an ISO string aloud and never convert it or attach today/' +
-    'yesterday labels yourself. Batch-friendly: pass every timestamp you ' +
-    'need in ONE call via utc_isos. Speak the returned text verbatim.',
+    'Convert UTC timestamp(s) into natural spoken phrases in the user\'s ' +
+    'local time ("9pm last night", "yesterday at 3pm"). Most tool rows ' +
+    'already carry this text, in a field ending _local right before the ' +
+    'timestamp: say that, and do not call this. Call this only for a UTC ' +
+    'timestamp with no _local field (a point\'s observed_at, an ask_data ' +
+    'value), BEFORE saying any date or time from it — never read an ISO ' +
+    'string aloud and never convert it or attach today/yesterday labels ' +
+    'yourself. Batch-friendly: pass every timestamp you need in ONE call ' +
+    'via utc_isos. Speak the returned text verbatim.',
   parameters: {
     type: Type.OBJECT,
     properties: {
