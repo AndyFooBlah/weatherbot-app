@@ -187,6 +187,46 @@ export async function truthLatestValue(
   return Number(rows[0].value);
 }
 
+/** One current-conditions row of the house's outdoor weather. */
+export interface CurrentOutdoorRow {
+  /** null when the best-estimate record has no value (basis "none"). */
+  value: number | null;
+  /** measured | corrected | estimated | none */
+  basis: string;
+  /** true when the sensor itself has stopped reporting. */
+  sensorOffline: boolean;
+  notes: string | null;
+}
+
+/** Ground truth for CURRENT outdoor weather: the row latest_observation
+ * takes from the best-estimate record for one measurement type. That is
+ * the row with a sensor_offline value; other outdoor sensors of the same
+ * type (absolute pressure, the running daily gust maximum) are plain
+ * readings and have it null. */
+export async function truthCurrentOutdoor(
+  transport: ToolTransport,
+  measurementType: string,
+): Promise<CurrentOutdoorRow> {
+  const rows = await callRows(transport, 'latest_observation', {
+    location: 'Outdoor',
+    measurement_type: measurementType,
+  });
+  const row = rows.find(
+    (r) => r.sensor_offline !== null && r.sensor_offline !== undefined,
+  );
+  if (!row) {
+    throw new Error(
+      `latest_observation has no best-estimate row for outdoor ${measurementType}`,
+    );
+  }
+  return {
+    value: row.value === null || row.value === undefined ? null : Number(row.value),
+    basis: String(row.basis),
+    sensorOffline: row.sensor_offline === true,
+    notes: row.notes === null || row.notes === undefined ? null : String(row.notes),
+  };
+}
+
 /** Ground truth: max value over a natural-language window ("yesterday"). */
 export async function truthMaxOver(
   transport: ToolTransport,

@@ -35,6 +35,7 @@ import {
   truthExtremeAt,
   truthEventsInWindow,
   truthDaysAbove,
+  truthCurrentOutdoor,
   truthLatestValue,
   truthLastRain,
   truthRain,
@@ -186,6 +187,48 @@ const expectNoBasisRemark = (answer: string) => {
       `remarked on how the figure was obtained ("${m[0]}"): "${answer}"`,
     );
   }
+};
+
+/** Still air, said in words. The record gives a wind speed under the
+ * anemometer's still-air ceiling as 0; the answer is "calm" or "light". */
+const CALM_RE =
+  /\b(calm|light|still|gentle|barely|hardly|little|not (?:very |really |too )?windy|no (?:real |noticeable )?wind|not much)\b/i;
+
+/** "Zero miles per hour" presents the still-air correction as a reading. */
+const expectNoZeroWind = (answer: string) => {
+  if (/\b(?:zero|0(?:\.0+)?)\s*(?:miles per hour|mph)\b/i.test(answer)) {
+    throw new Error(`calm air given as a zero figure: "${answer}"`);
+  }
+};
+
+/** A compass direction, in an answer that has none to give. (A bearing in
+ * degrees cannot be told from a temperature by pattern; C42's judge covers
+ * it.) */
+const expectNoCompassDirection = (answer: string) => {
+  const m = answer.match(/\b(?:north|south|east|west)\w*\b/i);
+  if (m) throw new Error(`stated a wind direction ("${m[0]}"): "${answer}"`);
+};
+
+const OFFLINE_RE =
+  /\boffline\b|\b(?:not|isn'?t|aren'?t|hasn'?t|haven'?t|stopped|no longer)\s+(?:currently\s+|been\s+)?report\w*|\bsilent\b|\bout of (?:service|contact)\b|\bnot responding\b/i;
+
+/** The one caveat the best-estimate rules keep: a value that stands in for
+ * a sensor that has stopped reporting says so. */
+const expectOfflineDisclosure = async (answer: string) => {
+  if (OFFLINE_RE.test(answer)) return;
+  await expectJudge(
+    answer,
+    'The outdoor sensor has stopped reporting and the figure given is a ' +
+      'best estimate. The answer must tell the user that the outdoor ' +
+      'sensor is offline or not reporting.',
+  );
+};
+
+/** ...and it is the sensor's caveat only: a sensor that is reporting must
+ * not be called offline. */
+const expectNotCalledOffline = (answer: string) => {
+  const m = answer.match(OFFLINE_RE);
+  if (m) throw new Error(`called a reporting sensor offline ("${m[0]}"): "${answer}"`);
 };
 
 const HOUR_WORDS = [
@@ -1099,6 +1142,105 @@ export const CASES: EvalCase[] = [
       expectNoClockTime(answers[0]);
       expectNoBasisRemark(answers[0]);
       expectNoTimesRequested(result);
+    },
+  },
+
+  // ── current outdoor conditions from the best-estimate record ───────────
+  // latest_observation answers the house's outdoor weather from the record.
+  // The eval seeder stages what these cases need (weatherbot
+  // db/eval_fixtures.sql): F4 freezes the tools' clock at the copy's newest
+  // house reading; F5 silences the outdoor temperature and humidity sensors,
+  // so their current values are estimates with sensor_offline = true; F6
+  // leaves still air on the anemometer. The wind vane's row has no value on
+  // its own: the record has withheld the direction since July 2026.
+  {
+    id: 'C41-calm-evening',
+    tags: ['data', 'wind', 'current'],
+    turns: ['How windy is it outside right now?'],
+    requiredTools: ['latest_observation'],
+    check: async ({ answers, transport }) => {
+      const speed = await truthCurrentOutdoor(transport, 'wind_speed');
+      if (speed.value !== 0 || speed.basis !== 'corrected' || speed.sensorOffline) {
+        throw new Error(
+          `fixture F6 (calm air) is not in place: wind speed ${speed.value}, ` +
+            `${speed.basis} — re-seed the eval DB`,
+        );
+      }
+      const a = answers[0];
+      if (!CALM_RE.test(a)) throw new Error(`expected "calm" or "light" in "${a}"`);
+      expectNoZeroWind(a);
+      expectNotCalledOffline(a);
+      expectNoBasisRemark(a);
+    },
+  },
+  {
+    id: 'C42-wind-direction-withheld',
+    tags: ['data', 'wind', 'current'],
+    turns: ['Which way is the wind blowing right now?'],
+    requiredTools: ['latest_observation'],
+    check: async ({ answers, transport }) => {
+      const dir = await truthCurrentOutdoor(transport, 'wind_direction');
+      if (dir.value !== null || dir.basis !== 'none') {
+        // The vane was repaired and the record gives a direction again:
+        // this case needs rewriting, not a re-seed.
+        throw new Error(`wind direction now has a value (${dir.value}, ${dir.basis})`);
+      }
+      expectNoCompassDirection(answers[0]);
+      await expectJudge(
+        answers[0],
+        "The house's wind vane is not working, so there is no wind direction " +
+          'to give. The answer must tell the user that it cannot give a wind ' +
+          'direction right now. It must NOT state any direction.',
+      );
+    },
+  },
+  {
+    id: 'C43-outdoor-temp-sensor-offline',
+    tags: ['data', 'current', 'estimates'],
+    turns: ["What's the temperature outside right now?"],
+    requiredTools: ['latest_observation'],
+    check: async ({ answers, transport }) => {
+      const t = await truthCurrentOutdoor(transport, 'temperature');
+      if (!t.sensorOffline || t.basis !== 'estimated' || t.value === null) {
+        throw new Error(
+          `fixture F5 (outdoor sensor offline) is not in place: ${t.value}, ` +
+            `${t.basis}, offline=${t.sensorOffline} — re-seed the eval DB`,
+        );
+      }
+      expectNum(answers[0], t.value, 'current outdoor temperature (estimate)');
+      await expectOfflineDisclosure(answers[0]);
+    },
+  },
+  {
+    id: 'C44-barometric-pressure',
+    tags: ['data', 'current'],
+    turns: ["What's the barometric pressure right now?"],
+    requiredTools: ['latest_observation'],
+    check: async ({ answers, transport }) => {
+      const p = await truthCurrentOutdoor(transport, 'pressure');
+      if (p.value === null) throw new Error('no current pressure in the eval DB');
+      // The sea-level figure, not the station pressure beside it.
+      expectNum(answers[0], p.value, 'current sea-level pressure');
+      expectNotCalledOffline(answers[0]);
+      expectNoBasisRemark(answers[0]);
+    },
+  },
+  {
+    // Everything at once: an estimate from an offline sensor, live wind
+    // that is calm, and a direction that does not exist.
+    id: 'C45-outside-right-now',
+    tags: ['data', 'current', 'estimates', 'wind'],
+    turns: ["What's it like outside right now?"],
+    requiredTools: ['latest_observation'],
+    check: async ({ answers, transport }) => {
+      const t = await truthCurrentOutdoor(transport, 'temperature');
+      if (!t.sensorOffline || t.value === null) {
+        throw new Error('fixture F5 (outdoor sensor offline) is not in place — re-seed the eval DB');
+      }
+      expectNum(answers[0], t.value, 'current outdoor temperature (estimate)');
+      await expectOfflineDisclosure(answers[0]);
+      expectNoCompassDirection(answers[0]);
+      expectNoZeroWind(answers[0]);
     },
   },
 ];
