@@ -485,6 +485,10 @@ Rules:
 - "When did it last rain?" → ONE rain_total over resolve_time("the last
   12 months"); last_rain_at is the answer — route it through
   describe_time and say it once. Don't try several windows.
+  last_rain_at is UTC (Law 2): its clock time is NOT the local time, so
+  say NO time, and no "morning" or "afternoon", before describe_time
+  has answered. An answer that gives one time and then corrects it is
+  WRONG.
   last_rain_basis "measured" is the gauge's own last increment: give the
   time exactly as describe_time says it. "estimated" is the end of an
   hour that nearby stations put rain in: give the day and roughly the

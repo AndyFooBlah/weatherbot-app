@@ -225,6 +225,18 @@ const expectOfflineDisclosure = async (answer: string) => {
 
 /** ...and it is the sensor's caveat only: a sensor that is reporting must
  * not be called offline. */
+/** A time spoken before describe_time answered, then taken back ("...at
+ * four twenty-five in the afternoon. Correction: at eight twenty-five in
+ * the morning"). The second half is right, so a judge that looks for the
+ * correct time passes it; the user still heard a wrong time first. */
+const expectNoSelfCorrection = (answer: string) => {
+  const m = answer.match(
+    /\bcorrection\b|\bactually\b|\bi mean\b|\bsorry\b|\bmy mistake\b|\blet me correct\b/i,
+  );
+  if (m) {
+    throw new Error(`answer corrects itself ("${m[0]}"): "${answer}"`);
+  }
+};
 const expectNotCalledOffline = (answer: string) => {
   const m = answer.match(OFFLINE_RE);
   if (m) throw new Error(`called a reporting sensor offline ("${m[0]}"): "${answer}"`);
@@ -1116,6 +1128,7 @@ export const CASES: EvalCase[] = [
       if (repeated) {
         throw new Error(`answer repeats itself: "${repeated}"`);
       }
+      expectNoSelfCorrection(answers[0]);
       const { last, gaugeOffline } = await truthLastRain(transport);
       if (gaugeOffline) await expectGaugeOfflineDisclosure(answers[0]);
       else expectNotCalledOffline(answers[0]);
@@ -1145,8 +1158,10 @@ export const CASES: EvalCase[] = [
         `The gauge last registered rain ${last.text} (${last.utc}). The ` +
           'answer must give that time: the same day and the same clock ' +
           'time, within about five minutes. Naming a different day (for ' +
-          'example "yesterday" when it was today) is wrong. Adding that ' +
-          'the rain gauge is offline right now is fine.',
+          'example "yesterday" when it was today) is wrong. Stating any ' +
+          'other time for the last rain, even one the answer then ' +
+          'corrects, is wrong. Adding that the rain gauge is offline ' +
+          'right now is fine.',
       );
     },
   },
