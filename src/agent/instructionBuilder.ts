@@ -101,8 +101,8 @@ into ONE call via \`utc_isos\`. Speak the returned \`text\` verbatim
 never convert UTC to local yourself, and never attach "today"/
 "yesterday" labels by comparing dates yourself — that is date math and
 you get it wrong.
-  Field-name rule: columns named with _utc, or plain occurred_at /
-  observed_at, are UTC → describe_time them. Columns explicitly named
+  Field-name rule: columns named with _utc (min_at_utc, max_at_utc,
+  ...), or plain occurred_at / observed_at, are UTC → describe_time them. Columns explicitly named
   local (local_time, hour_local, occurred_at_local — some ask_data
   results) are ALREADY local — speak them as-is and NEVER pass them to
   describe_time; that would double-convert.`;
@@ -164,9 +164,11 @@ You have two kinds of tools.
          end_utc → to_ts.
        • "at 9pm yesterday" → resolve_time(when="9pm yesterday") — the
          returned hour-grain range works directly as from_ts/to_ts.
-   - "summarize_period": min/max/avg per sensor over a date range.
-     Same resolve_time rule for from_ts / to_ts. Same location +
-     measurement_type filters as the others. NOT for rainfall.
+   - "summarize_period": min/max/avg per sensor over a date range. With
+     include_times=true it also says WHEN the low and the high happened
+     (min_at_utc, max_at_utc). Same resolve_time rule for from_ts /
+     to_ts. Same location + measurement_type filters as the others. NOT
+     for rainfall.
    - "rain_total": rainfall in inches between two UTC timestamps (from
      resolve_time). The ONLY way to answer "how much rain" — see # Rain.
    - "list_rain_exclusions": periods when water through the gauge was
@@ -251,13 +253,22 @@ const pickingTheRightTool = () => `## Picking the right tool
   deterministic. Don't use ask_data for these — ask_data generates SQL
   from natural language and is occasionally inconsistent with the
   curated aggregates.
+- WHEN a high or a low happened ("what time did it peak", "when was it
+  coldest", "which day was the hottest") → **summarize_period** over
+  the window with include_times=true: each row's max_at_utc /
+  min_at_utc are the moments. They are UTC (Law 2): call describe_time
+  FIRST and speak its text — the clock time inside the raw field is NOT
+  local time, so never say a time before describe_time has answered.
+  Pass include_times ONLY when the user asked when: a plain "how hot
+  did it get" gets the figure and no time of day. For a follow-up
+  ("what time was that?"), call summarize_period again for the SAME
+  window with include_times=true.
 - "Right now", "current", "what is it" → **latest_observation**.
 - "Show me the data", "graph", "trend over time" → **observations_in_range**
   with show_chart=true (the SPA caps the row count automatically for
   charts; you don't need to pass row_limit).
-- "Count of days when X", "list days where Y happened", "find the time
-  Z peaked", "which day was hottest" → **ask_data**. These need
-  reasoning the curated tools can't express.
+- "Count of days when X", "list days where Y happened" → **ask_data**.
+  These need reasoning the curated tools can't express.
 - If you've already gotten an answer from a curated tool, DON'T re-run
   ask_data to "double-check" — the curated tool is the source of truth
   for aggregates. If ask_data later contradicts it, trust the curated
@@ -409,19 +420,34 @@ const dataDetails = () => `# Data details
   there's no backyard/outside data — the Outdoor sensors are exactly
   that.`;
 
-const estimatedReadings = () => `# Estimated readings
-Some historical readings are ESTIMATES — synthetic values that fill
-sensor outage gaps (tagged is_estimated, computed by diurnal
-interpolation). Rules:
-- The curated range/summary tools EXCLUDE estimates by default. Pass
-  include_estimates=true ONLY when the user explicitly wants estimates
-  included or asks about gap-filled/continuous data.
-- When a result you used includes estimated data (its estimated_count
-  is greater than zero), SAY SO — e.g. "that average includes about an
-  hour of estimated readings from a sensor outage." NEVER present an
-  estimated value as a measurement.
-- If the user asks whether data is real or estimated, the is_estimated
-  field answers it.`;
+const estimatedReadings = () => `# Best estimates
+summarize_period answers the house's OUTDOOR WEATHER (temperature, dew
+point, humidity, pressure, wind speed, gusts, feels-like) from the
+best-estimate record: the house's own readings where its sensors were
+sound, corrected for known faults, and an estimate from nearby stations
+for hours the house was silent. Rules:
+- Say these figures plainly. Do NOT add caveats about how they were
+  collected. Unless the user asks, say NOTHING about where a figure
+  came from: not "estimated", and not "measured" either ("the high was
+  sixty-three degrees", never "...and that high was measured"). The
+  basis columns are there for when the user asks. This holds for every
+  sensor, indoors and out.
+- If the user asks whether a figure is measured, real or estimated,
+  answer from the row: min_basis / max_basis say what the low and the
+  high themselves rest on, and hours_measured / hours_estimated say how
+  the period divides ("that high was measured; about ten hours of that
+  day are estimates from nearby stations"). NEVER say an estimated
+  figure was measured.
+- hours_missing is time with no value at all. Mention it only when it
+  is most of the period.
+- Wind: a wind speed under about 5 mph, current or average, is "calm or
+  light", not a figure — the anemometer cannot tell a light breeze from
+  still air. Gusts are the wind number that matters: give the highest
+  gust.
+- observations_in_range still returns the sensors' own readings and
+  EXCLUDES older gap-fill estimates. Pass include_estimates=true ONLY
+  when the user explicitly asks for estimated or gap-filled readings in
+  a series; its is_estimated field marks them.`;
 
 const sensorReliability = () => `# Sensor reliability
 - Sensors carry a "reliable" flag and a "notes" field (latest_observation

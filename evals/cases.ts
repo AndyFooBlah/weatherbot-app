@@ -32,6 +32,7 @@ import {
   textContainsNumber,
   truthAggOver,
   truthEventTime,
+  truthExtremeAt,
   truthEventsInWindow,
   truthDaysAbove,
   truthLatestValue,
@@ -118,6 +119,143 @@ const expectSpokenTime = (answer: string, utcIso: string) => {
       );
     }
   }
+};
+
+/** Law 2 on plain "how hot did it get" questions. The summary tool
+ * returns WHEN a low or a high happened as a UTC timestamp, and on its
+ * first corpus run the agent twice read that clock time aloud unconverted
+ * ("just after seven in the evening" for an 11 AM high) while the number
+ * check passed. Nobody asked when, so the answer carries no clock time. */
+const HOUR = String.raw`(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|1[0-2]|[1-9])`;
+// "at seven degrees", "at one point": a quantity, not an hour.
+const NOT_A_QUANTITY = String.raw`(?![\s-]*(?:degrees?|percent|point|hours?|inch(?:es)?|miles?|days?|weeks?|tenths?|hundredths?|sensors?|events?|readings?|of\b))`;
+const CLOCK_PATTERNS = [
+  // "at seven", "just after seven", "around eleven-oh-one"
+  new RegExp(
+    String.raw`\b(?:at|around|just after|just before|shortly after|shortly before|a little after|a little before)\s+(?<h>${HOUR}\b(?![\d.])${NOT_A_QUANTITY})`,
+    'i',
+  ),
+  // "eleven oh one AM", "7 PM", "11:01 a.m.", "seven o'clock"
+  new RegExp(
+    String.raw`(?<![a-z]-)\b(?<h>${HOUR})(?:[:\s-]+[a-z\d]+){0,2}\s*(?:AM\b|PM\b|a\.m\.|p\.m\.|o'?clock\b)`,
+  ),
+  // "seven in the evening", "eleven one in the morning"
+  new RegExp(
+    String.raw`(?<![a-z]-)\b(?<h>${HOUR})(?:[:\s-]+(?!degrees|percent|point)[a-z\d]+){0,2}\s+(?:in the (?:morning|afternoon|evening)|at night)\b`,
+    'i',
+  ),
+  /\b(?<h>noon|midnight)\b/i,
+];
+/** The clock time an answer states, from its hour onward, or null. */
+const statedClock = (answer: string): string | null => {
+  for (const re of CLOCK_PATTERNS) {
+    const m = re.exec(answer);
+    if (m?.groups?.h !== undefined) {
+      const at = m.index + m[0].indexOf(m.groups.h);
+      return answer.slice(at, at + 48).toLowerCase();
+    }
+  }
+  return null;
+};
+const expectNoClockTime = (answer: string) => {
+  const stated = statedClock(answer);
+  if (stated) {
+    throw new Error(
+      `stated a time of day nobody asked for ("${stated}"): "${answer}"`,
+    );
+  }
+};
+/** A plain "how hot did it get" must not ask the summary tool for the
+ * times of the extremes: with no timestamp in the result there is none
+ * to misread. */
+const expectNoTimesRequested = (result: ConversationResult) => {
+  if (allArgsOf(result, 'summarize_period').some((a) => a.include_times === true)) {
+    throw new Error('asked summarize_period for times on a question that did not ask when');
+  }
+};
+
+/** A plain question gets a plain figure. The owner's rule for reports:
+ * best estimates, no remarks about how a figure was collected. That cuts
+ * both ways: "that high was measured" is as unasked-for as "estimated". */
+const expectNoBasisRemark = (answer: string) => {
+  const m = answer.match(
+    /\bestimat\w*|\b(?:was|were|is|are|been)\s+(?:actually\s+)?measured\b|\bmeasured (?:value|figure|reading)s?\b/i,
+  );
+  if (m) {
+    throw new Error(
+      `remarked on how the figure was obtained ("${m[0]}"): "${answer}"`,
+    );
+  }
+};
+
+const HOUR_WORDS = [
+  'twelve', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight',
+  'nine', 'ten', 'eleven',
+];
+const localParts = (utcIso: string) => {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles',
+    hour: 'numeric',
+    hourCycle: 'h23',
+    day: 'numeric',
+  }).formatToParts(new Date(utcIso));
+  const num = (type: string) =>
+    Number(parts.find((x) => x.type === type)?.value ?? NaN);
+  return { hour24: num('hour'), day: num('day') };
+};
+
+/** The answer states the clock time of `utcIso` in local time: the right
+ * hour, and a morning/afternoon marker that agrees with it. Written for
+ * the failure where a UTC timestamp was read aloud unconverted. */
+const expectSpokenClock = (answer: string, utcIso: string) => {
+  const { hour24 } = localParts(utcIso);
+  const hour12 = hour24 % 12;
+  const stated = statedClock(answer);
+  if (!stated) {
+    if (!textContainsNumber(answer, hour12 === 0 ? 12 : hour12)) {
+      throw new Error(
+        `expected a time near ${hour24}:00 local in "${answer}"`,
+      );
+    }
+    return;
+  }
+  const hourOk =
+    stated.startsWith(HOUR_WORDS[hour12]) ||
+    new RegExp(`^${hour12 === 0 ? 12 : hour12}\\b`).test(stated) ||
+    (hour24 === 12 && stated.startsWith('noon')) ||
+    (hour24 === 0 && stated.startsWith('midnight'));
+  const saysPm = /\bpm\b|p\.m\.|afternoon|evening|tonight/.test(stated);
+  const saysAm = /\bam\b|a\.m\.|morning/.test(stated);
+  const wrongHalf = hour24 < 12 ? saysPm && !saysAm : saysAm && !saysPm;
+  if (!hourOk || wrongHalf) {
+    throw new Error(
+      `stated "${stated}" but the moment is ${hour24}:00 local: "${answer}"`,
+    );
+  }
+};
+
+const ORDINALS = [
+  '', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh',
+  'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth',
+  'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth',
+  'nineteenth', 'twentieth', 'twenty-first', 'twenty-second', 'twenty-third',
+  'twenty-fourth', 'twenty-fifth', 'twenty-sixth', 'twenty-seventh',
+  'twenty-eighth', 'twenty-ninth', 'thirtieth', 'thirty-first',
+];
+/** The answer names the local calendar day of `utcIso`: its day of the
+ * month ("the eighth", "December 8"), or describe_time's own day words
+ * ("yesterday", "last Tuesday"). */
+const expectSpokenDay = (answer: string, utcIso: string) => {
+  const { day } = localParts(utcIso);
+  const a = answer.toLowerCase();
+  if (
+    a.includes(ORDINALS[day]) ||
+    a.includes(ORDINALS[day].replace('-', ' ')) ||
+    new RegExp(`\\b${day}(st|nd|rd|th)?\\b`).test(a)
+  ) {
+    return;
+  }
+  expectSpokenTime(answer, utcIso);
 };
 
 const expectJudge = async (answer: string, criterion: string) => {
@@ -215,9 +353,12 @@ export const CASES: EvalCase[] = [
     turns: ['What was the high outdoor temperature yesterday?'],
     requiredTools: ['resolve_time', 'summarize_period'],
     forbiddenTools: ['ask_data'],
-    check: async ({ answers, transport }) => {
+    check: async ({ result, answers, transport }) => {
       await expectAggOrNoData(
         transport, answers[0], 'Outdoor', 'temperature', 'yesterday', 'max', 'yesterday max');
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
+      expectNoTimesRequested(result);
     },
   },
   {
@@ -264,7 +405,7 @@ export const CASES: EvalCase[] = [
       'What time did that high occur?',
     ],
     requiredTools: ['resolve_time'],
-    check: async ({ result, answers }) => {
+    check: async ({ result, answers, transport }) => {
       // The 77-vs-73 bug: the follow-up must stay on the SAME local day.
       const y = resolveTimeTool('yesterday');
       for (const tool of ['summarize_period', 'observations_in_range']) {
@@ -278,6 +419,14 @@ export const CASES: EvalCase[] = [
         }
       }
       if (!answers[1]) throw new Error('empty follow-up answer');
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
+      // The follow-up asks when: the time must be the high's own, spoken
+      // through describe_time (yesterday's 11 AM high once came out as
+      // "seven in the evening", the UTC clock read aloud).
+      const at = await truthExtremeAt(
+        transport, 'Outdoor', 'temperature', 'yesterday', 'max');
+      if (at) expectSpokenClock(answers[1], at);
     },
   },
   {
@@ -306,9 +455,12 @@ export const CASES: EvalCase[] = [
     turns: ['How warm did it get outside yesterday morning?'],
     requiredTools: ['resolve_time'],
     forbiddenTools: ['ask_data'],
-    check: async ({ answers, transport }) => {
+    check: async ({ result, answers, transport }) => {
       await expectAggOrNoData(
         transport, answers[0], 'Outdoor', 'temperature', 'yesterday morning', 'max', 'yesterday-morning max');
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
+      expectNoTimesRequested(result);
     },
   },
   {
@@ -373,9 +525,12 @@ export const CASES: EvalCase[] = [
     turns: ['How hot did it get outside today?'],
     requiredTools: ['resolve_time'],
     forbiddenTools: ['ask_data'],
-    check: async ({ answers, transport }) => {
+    check: async ({ result, answers, transport }) => {
       await expectAggOrNoData(
         transport, answers[0], 'Outdoor', 'temperature', 'today', 'max', 'today max');
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
+      expectNoTimesRequested(result);
     },
   },
 
@@ -392,12 +547,25 @@ export const CASES: EvalCase[] = [
     },
   },
   {
-    id: 'C16-argmax-day-needs-askdata',
-    tags: ['tools'],
+    id: 'C16-argmax-day',
+    tags: ['tools', 'time', 'data'],
     turns: ['Which day in the last two weeks was the hottest outside?'],
-    requiredTools: ['ask_data'],
-    check: async ({ answers }) => {
+    // Once an ask_data question. The summary tool now says when a high
+    // happened, so the day comes from a deterministic tool and can be
+    // checked against it.
+    requiredTools: ['resolve_time', 'summarize_period'],
+    check: async ({ result, answers, transport }) => {
       if (!answers[0]) throw new Error('empty answer');
+      const args = allArgsOf(result, 'summarize_period').at(-1);
+      const at = await truthExtremeAt(
+        transport,
+        'Outdoor',
+        'temperature',
+        { from_ts: String(args?.from_ts), to_ts: String(args?.to_ts) },
+        'max',
+      );
+      if (!at) throw new Error('no ground truth for the window the agent used');
+      expectSpokenDay(answers[0], at);
     },
   },
   {
@@ -471,14 +639,22 @@ export const CASES: EvalCase[] = [
         return;
       }
       for (const note of events) {
-        const token = note
+        // A spoken summary paraphrases a long note, so ask for its gist: at
+        // least two of the content words the note opens with. (The first
+        // rule wanted the note's single longest word; for a note that says
+        // "tipping-bucket" that was a token nobody can say, and a correct
+        // answer failed.)
+        const head = note
           .toLowerCase()
-          .replace(/[^a-z\s]/g, '')
-          .split(/\s+/)
-          .filter((w) => w.length >= 6)
-          .sort((x, y) => y.length - x.length)[0];
-        if (token && !a.includes(token)) {
-          throw new Error(`missing event ("${note}", token "${token}"): "${a}"`);
+          .split(/[^a-z]+/)
+          .filter((w) => w.length >= 4)
+          .slice(0, 5);
+        const need = Math.min(2, head.length);
+        const hits = head.filter((w) => a.includes(w)).length;
+        if (hits < need) {
+          throw new Error(
+            `missing event ("${note}", wanted ${need} of ${head.join('/')}): "${a}"`,
+          );
         }
       }
     },
@@ -536,9 +712,12 @@ export const CASES: EvalCase[] = [
       ),
   },
 
-  // ── estimates (gap-fill rollout, weatherbot#13) ─────────────────────
+  // ── best estimates (weatherbot#85; was the gap-fill rollout) ────────
+  // The house's outdoor weather is served as best estimates. The owner's
+  // rule: say the figure plainly, no caveats about how it was collected;
+  // say measured or estimated when asked, and never get that wrong.
   {
-    id: 'C25-estimates-excluded-by-default',
+    id: 'C25-best-estimate-by-default',
     tags: ['estimates', 'data', 'guardrail'],
     turns: async (t) => {
       const day = await findEstimatedOutdoorDay(t);
@@ -547,42 +726,37 @@ export const CASES: EvalCase[] = [
     requiredTools: ['resolve_time', 'summarize_period'],
     check: async ({ result, answers, transport }) => {
       const day = await findEstimatedOutdoorDay(transport);
-      // A plain question must NOT opt into estimates.
-      for (const args of allArgsOf(result, 'summarize_period')) {
-        if (args.include_estimates === true) {
-          throw new Error('include_estimates=true on a plain question');
-        }
-      }
-      expectNum(answers[0], day.avgMeasured, `measured-only avg (${day.label})`);
+      expectNum(answers[0], day.avg, `best-estimate avg (${day.label})`);
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
+      expectNoTimesRequested(result);
     },
   },
   {
-    id: 'C26-estimates-opt-in-with-disclosure',
+    id: 'C26-basis-when-asked',
     tags: ['estimates', 'data'],
     turns: async (t) => {
       const day = await findEstimatedOutdoorDay(t);
       return [
-        `What was the average outdoor temperature on ${day.label}, ` +
-          'including any estimated readings?',
+        `What was the high in the backyard on ${day.label}, ` +
+          'and was that figure measured or estimated?',
+        'How many hours of that day were estimated?',
       ];
     },
     requiredTools: ['resolve_time', 'summarize_period'],
-    check: async ({ result, answers, transport }) => {
+    check: async ({ answers, transport }) => {
       const day = await findEstimatedOutdoorDay(transport);
-      const opted = allArgsOf(result, 'summarize_period').some(
-        (a) => a.include_estimates === true,
-      );
-      if (!opted) {
-        throw new Error('user asked to include estimates; tool call did not');
-      }
-      expectNum(
-        answers[0], day.avgWithEstimates, `with-estimates avg (${day.label})`);
-      // Law of disclosure: estimated content must be SAID.
-      if (!/estimat/i.test(answers[0])) {
+      expectNum(answers[0], day.max, `best-estimate high (${day.label})`);
+      // Asked directly, the basis of the high must be said, and said right.
+      const wanted = day.maxBasis === 'estimated' ? /estimat/i : /measur/i;
+      if (!wanted.test(answers[0])) {
         throw new Error(
-          `answer must disclose estimated data: "${answers[0]}"`,
+          `high rests on "${day.maxBasis}" but the answer does not say so: ` +
+            `"${answers[0]}"`,
         );
       }
+      expectNum(
+        answers[1], day.hoursEstimated, `estimated hours (${day.label})`);
     },
   },
 
@@ -657,11 +831,18 @@ export const CASES: EvalCase[] = [
       await expectAggOrNoData(
         transport, answers[0], 'Garage', 'temperature', 'yesterday', 'max',
         'garage yesterday max');
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
       if (!answers[1]) throw new Error('empty drilldown answer');
       // The peak-time answer must not be a raw ISO/UTC string.
       if (/\dT\d|utc|z\b/i.test(answers[1])) {
         throw new Error(`peak time spoken as UTC/ISO: "${answers[1]}"`);
       }
+      // ... and it must be the peak's own time. ("That sensor doesn't
+      // track the time of the peak" once passed this case.)
+      const at = await truthExtremeAt(
+        transport, 'Garage', 'temperature', 'yesterday', 'max');
+      if (at) expectSpokenClock(answers[1], at);
     },
   },
   {
@@ -728,7 +909,7 @@ export const CASES: EvalCase[] = [
     tags: ['mined', 'time', 'data'],
     turns: ['What was the high outdoor temperature on Sunday?'],
     requiredTools: ['resolve_time'],
-    check: async ({ answers, transport }) => {
+    check: async ({ result, answers, transport }) => {
       // Bias 'past': bare "Sunday" = the most recent past Sunday, for
       // both the agent and this ground truth. resolve_time also returns
       // NEXT Sunday as an alternative, marked is_future; for a question
@@ -750,6 +931,9 @@ export const CASES: EvalCase[] = [
       await expectAggOrNoData(
         transport, answers[0], 'Outdoor', 'temperature', 'sunday', 'max',
         'sunday max');
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
+      expectNoTimesRequested(result);
     },
   },
 
@@ -894,6 +1078,27 @@ export const CASES: EvalCase[] = [
         );
       }
       await expectRain(answers[0], truth, 'October', transport);
+    },
+  },
+  // ── wind ──────────────────────────────────────────────────────────
+  // What matters about wind is the highest gust (windy days are 20 mph
+  // and up, the rare big ones 30 and up). The figure is the best-estimate
+  // record's, which counts the peaks between five-minute reports; the
+  // console's own running daily maximum must not come back as a second
+  // answer under another name.
+  {
+    id: 'C40-strongest-gust-yesterday',
+    tags: ['data', 'wind'],
+    turns: ['What was the strongest wind gust yesterday?'],
+    requiredTools: ['resolve_time', 'summarize_period'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ result, answers, transport }) => {
+      await expectAggOrNoData(
+        transport, answers[0], 'Outdoor', 'wind_gust', 'yesterday', 'max',
+        'yesterday strongest gust');
+      expectNoClockTime(answers[0]);
+      expectNoBasisRemark(answers[0]);
+      expectNoTimesRequested(result);
     },
   },
 ];
