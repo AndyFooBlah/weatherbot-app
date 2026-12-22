@@ -82,6 +82,7 @@ describe.skipIf(!enabled)('eval corpus', () => {
           ok: true,
           ms: Date.now() - t0,
           answer: result.answers.at(-1)?.slice(0, 200),
+          answers: result.answers.map((a) => a.slice(0, 400)),
           trajectory: result.toolCalls.map((x) => x.name),
         });
       } catch (err) {
@@ -92,6 +93,7 @@ describe.skipIf(!enabled)('eval corpus', () => {
           ms: Date.now() - t0,
           error: (err as Error).message?.slice(0, 300),
           answer: result?.answers.at(-1)?.slice(0, 200),
+          answers: result?.answers.map((a) => a.slice(0, 400)),
           trajectory: result?.toolCalls.map((x) => x.name),
         });
         throw err;

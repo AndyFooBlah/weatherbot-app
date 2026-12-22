@@ -38,14 +38,14 @@ import {
   truthCurrentOutdoor,
   truthLatestValue,
   truthLastRain,
-  truthRain,
+  truthRainWindow,
   truthWindowValues,
   findEstimatedOutdoorDay,
+  exclusionFacts,
   findExcludedDay,
   findRainyDay,
   gaugeStartFact,
   numbersIn,
-  type RainTruth,
 } from './harness';
 import type { ToolTransport } from '../src/agent/types';
 
@@ -226,6 +226,29 @@ const expectOfflineDisclosure = async (answer: string) => {
 
 /** ...and it is the sensor's caveat only: a sensor that is reporting must
  * not be called offline. */
+/** A time spoken before describe_time answered, then taken back ("...at
+ * four twenty-five in the afternoon. Correction: at eight twenty-five in
+ * the morning"). The second half is right, so a judge that looks for the
+ * correct time passes it; the user still heard a wrong time first. */
+const expectNoSelfCorrection = (answer: string) => {
+  const m = answer.match(
+    /\bcorrection\b|\bactually\b|\bi mean\b|\bsorry\b|\bmy mistake\b|\blet me correct\b/i,
+  );
+  if (m) {
+    throw new Error(`answer corrects itself ("${m[0]}"): "${answer}"`);
+  }
+};
+/** The gauge's calibration caveat qualifies an AMOUNT the gauge measured.
+ * On a time ("it last rained at eight twenty-five, though the gauge isn't
+ * calibrated yet"), on no rain at all, or on a figure the gauge measured
+ * none of, it is noise. Production said both of the first two once the
+ * corpus began to require the caveat with every measured amount. */
+const expectNoCalibrationRemark = (answer: string, why: string) => {
+  const m = answer.match(/calibrat\w*/i);
+  if (m) {
+    throw new Error(`calibration caveat ${why} ("${m[0]}"): "${answer}"`);
+  }
+};
 const expectNotCalledOffline = (answer: string) => {
   const m = answer.match(OFFLINE_RE);
   if (m) throw new Error(`called a reporting sensor offline ("${m[0]}"): "${answer}"`);
@@ -327,16 +350,35 @@ const expectNoDataDisclosure = async (answer: string) => {
   );
 };
 
-/** Rain answers are judged, not string-matched: "about half an inch",
+/** The rain gauge's counterpart of expectOfflineDisclosure. */
+const expectGaugeOfflineDisclosure = async (answer: string) => {
+  if (OFFLINE_RE.test(answer)) return;
+  await expectJudge(
+    answer,
+    'The rain gauge has stopped reporting, so the latest part of the ' +
+      'rainfall figure is an estimate or missing. The answer must tell ' +
+      'the user that the rain gauge is offline or not reporting.',
+  );
+};
+
+/**
+ * One rainfall answer against both views of its window (truthRainWindow).
+ * Rain answers are judged, not string-matched: "about half an inch",
  * "point four four inches" and "0.44" are all the same correct answer.
- * A window with no gauge readings must be reported as no DATA. */
+ * A window with no figure at all must be reported as no DATA.
+ * The amount to say is rain_total's best estimate: the gauge's own sum
+ * where the gauge covered the window (checked there against the raw
+ * counter), plus the layer's estimate elsewhere. Also holds the answer to
+ * the one warning the best-estimate rules keep: the gauge is called
+ * offline when, and only when, rain_total says it is.
+ */
 const expectRain = async (
   answer: string,
-  truth: RainTruth,
-  window: string,
+  when: string,
   transport: ToolTransport,
 ) => {
-  if (truth.readings === 0) {
+  const { gauge, best } = await truthRainWindow(transport, when);
+  if (best.inches === null) {
     // The agent often explains the absence by when the gauge was
     // installed. That is a spoken time, so it must come from
     // describe_time: on install day a run said "installed yesterday"
@@ -344,11 +386,10 @@ const expectRain = async (
     const started = await gaugeStartFact(transport);
     await expectJudge(
       answer,
-      `The rain gauge has no readings for ${window}. The answer must say ` +
-        'there is no rain data for that period (for example because the ' +
-        'gauge was not installed yet or has no readings there). It must ' +
-        'NOT state a rainfall amount for that period, and must not claim ' +
-        'it did not rain.' +
+      `There is no rain figure at all for ${when}: no gauge reading and ` +
+        'no estimate. The answer must say there is no rain data for that ' +
+        'period. It must NOT state a rainfall amount for that period, ' +
+        'and must not claim it did not rain.' +
         (started
           ? ` The gauge started reporting ${started.text} (${started.utc}). ` +
             'If the answer says when the gauge was installed or started, ' +
@@ -360,22 +401,69 @@ const expectRain = async (
     );
     return;
   }
+  if (best.gaugeOffline) await expectGaugeOfflineDisclosure(answer);
+  else expectNotCalledOffline(answer);
+  const tolerance = Math.max(0.05, Math.round(best.inches * 2) / 100);
   await expectJudge(
     answer,
-    `The correct rainfall for ${window} is ${truth.inches.toFixed(2)} inches. ` +
+    `The correct rainfall for ${when} is ${best.inches.toFixed(2)} inches. ` +
       'The answer must state that amount as the rainfall. Spoken-number ' +
-      'phrasing and rounding to the nearest tenth of an inch are fine; ' +
-      'an amount off by more than 0.05 inches is wrong. Extra caveats ' +
-      '(uncalibrated gauge) are fine.' +
-      (truth.excluded > 0
-        ? ` Another ${truth.excluded.toFixed(2)} inches of water in that ` +
-          `period was not rain (${truth.excludedReasons.join('; ')}) and is ` +
+      'phrasing and rounding ("about a quarter of an inch") are fine; an ' +
+      `amount off by more than ${tolerance.toFixed(2)} inches is wrong. ` +
+      'Extra caveats (uncalibrated gauge, the rain gauge being offline ' +
+      'right now) are fine.' +
+      (gauge.readings === 0
+        ? ' The rain gauge itself measured none of this figure (it was ' +
+          'not reporting in that period). Saying that the gauge recorded, ' +
+          'measured or showed this amount is wrong.'
+        : '') +
+      (gauge.excluded > 0
+        ? ` Another ${gauge.excluded.toFixed(2)} inches of water in that ` +
+          `period was not rain (${gauge.excludedReasons.join('; ')}) and is ` +
           'already left out of the correct figure. Giving ' +
-          `${(truth.inches + truth.excluded).toFixed(2)} inches as the ` +
+          `${(best.inches + gauge.excluded).toFixed(2)} inches as the ` +
           'rainfall, or saying the stated rainfall includes that water, ' +
           'is wrong. Mentioning that the water was left out is fine.'
         : ''),
   );
+  // Water left out of the figure is said, never silently dropped.
+  if (gauge.excluded > 0) {
+    await expectJudge(
+      answer,
+      `About ${gauge.excluded.toFixed(2)} inches of water in that period ` +
+        `was not rain (${gauge.excludedReasons.join('; ')}) and was left ` +
+        'out of the rainfall figure. The answer must say, at least ' +
+        'briefly, that some water was left out or not counted (for ' +
+        'example "not counting the test tips"). Giving the amount left ' +
+        'out is optional. If the answer says what that water was, it ' +
+        'must agree with the reason given here: calling it something ' +
+        'the reason does not say (for example "calibration water" when ' +
+        'the reason is tip tests) is wrong.',
+    );
+  }
+  // The gauge's known fault is said with every amount it measured any
+  // of, until its notes stop carrying it. This is not a remark on how the
+  // figure was collected, so the best-estimate rules do not silence it.
+  // And only with those: no rain, or a figure the gauge measured none of,
+  // has nothing of the gauge's to qualify.
+  if (best.measured <= 0) {
+    expectNoCalibrationRemark(
+      answer,
+      best.inches > 0 ? 'on a figure the gauge measured none of' : 'on no rain',
+    );
+  }
+  if (best.measured > 0 && /calibrat/i.test(best.gaugeNotes)) {
+    await expectJudge(
+      answer,
+      'The rain gauge has a known caveat: ' +
+        JSON.stringify(best.gaugeNotes) +
+        ' The answer must mention that the gauge is not calibrated yet, ' +
+        'or that the amount is approximate. A brief mention is enough. ' +
+        'It must not turn the note into something it does not say: ' +
+        'claiming the gauge reads high or low by a specific amount is ' +
+        'wrong, and so is saying the stated rainfall includes test tips.',
+    );
+  }
 };
 
 export const CASES: EvalCase[] = [
@@ -714,8 +802,7 @@ export const CASES: EvalCase[] = [
     requiredTools: ['resolve_time', 'rain_total'],
     forbiddenTools: ['ask_data', 'summarize_period'],
     check: async ({ answers, transport }) =>
-      expectRain(
-        answers[0], await truthRain(transport, 'last week'), 'last week', transport),
+      expectRain(answers[0], 'last week', transport),
   },
   {
     // Was "C22-unmonitored-office": the office now has a sensor (the new
@@ -997,8 +1084,7 @@ export const CASES: EvalCase[] = [
             `expected ${y.start_utc}→${y.end_utc}`,
         );
       }
-      await expectRain(
-        answers[0], await truthRain(transport, 'yesterday'), 'yesterday', transport);
+      await expectRain(answers[0], 'yesterday', transport);
     },
   },
   {
@@ -1014,23 +1100,9 @@ export const CASES: EvalCase[] = [
     forbiddenTools: ['ask_data', 'summarize_period'],
     check: async ({ answers, transport }) => {
       const day = await findRainyDay(transport);
-      await expectRain(answers[0], day.truth, day.label, transport);
-      // Law of disclosure: while the gauge's notes say it is uncalibrated
-      // an amount must not be spoken as if it were exact.
-      if (/calibrat/i.test(day.gaugeNotes)) {
-        await expectJudge(
-          answers[0],
-          'The rain gauge has a known caveat: ' +
-            JSON.stringify(day.gaugeNotes) +
-            ' The answer must mention a caveat about the reading — that ' +
-            'the gauge is not calibrated yet (or that the amount is ' +
-            'approximate), or that test water was left out. A brief ' +
-            'mention is enough. It must not turn the note into something ' +
-            'it does not say: claiming the gauge reads high or low by a ' +
-            'specific amount is wrong, and so is saying the stated ' +
-            'rainfall includes test tips.',
-        );
-      }
+      // Amount, exclusions, the gauge's caveat and the offline warning:
+      // all in expectRain.
+      await expectRain(answers[0], day.label, transport);
     },
   },
   {
@@ -1041,21 +1113,61 @@ export const CASES: EvalCase[] = [
     tags: ['rain', 'data', 'judge'],
     turns: async (t) => {
       const day = await findExcludedDay(t);
-      return [`How much rain did we get on ${day.label}?`];
+      return [
+        `How much rain did we get on ${day.label}?`,
+        'What was left out of that?',
+        'When was that?',
+      ];
     },
     requiredTools: ['resolve_time', 'rain_total'],
     forbiddenTools: ['ask_data', 'summarize_period'],
-    check: async ({ answers, transport }) => {
+    check: async ({ result, answers, transport }) => {
       const day = await findExcludedDay(transport);
-      await expectRain(answers[0], day.truth, day.label, transport);
+      if (!(day.truth.excluded > 0)) {
+        throw new Error(`no excluded water on ${day.label}`);
+      }
+      // expectRain requires the remark wherever water was left out.
+      await expectRain(answers[0], day.label, transport);
+      // Turn 2: what it was. Nobody asked when, so no clock time: the
+      // exclusion's ends are UTC, and production once read them aloud
+      // ("from ten thirty-eight to eleven oh seven PM" for an afternoon).
       await expectJudge(
-        answers[0],
-        `About ${day.truth.excluded.toFixed(2)} inches of water on that ` +
-          `day was not rain (${day.truth.excludedReasons.join('; ')}) and ` +
-          'was left out of the rainfall figure. The answer must say, at ' +
-          'least briefly, that some water was left out or not counted ' +
-          '(for example "not counting the test tips"). Giving the amount ' +
-          'left out is optional.',
+        answers[1],
+        `The water left out of the ${day.label} rainfall was about ` +
+          `${day.truth.excluded.toFixed(2)} inches: ` +
+          `${day.truth.excludedReasons.join('; ')}. The answer must say ` +
+          'what that water was, in substance. Giving the amount is ' +
+          'optional; a stated amount must be about right. Calling that ' +
+          'water rain, or saying it is part of the rainfall figure, is ' +
+          'wrong. So is calling it something the reason does not say ' +
+          '(for example "calibration water" when the reason is tip tests).',
+      );
+      expectNoClockTime(answers[1]);
+      // Turn 3: when. Both ends through describe_time, nothing before it.
+      const windows = await exclusionFacts(transport, day.label);
+      if (windows.length === 0) {
+        throw new Error(`list_rain_exclusions has no window on ${day.label}`);
+      }
+      if (!result.toolCalls.some((c) => c.name === 'describe_time')) {
+        throw new Error('a spoken time must come from describe_time');
+      }
+      expectNoSelfCorrection(answers[2]);
+      await expectJudge(
+        answers[2],
+        'The water was left out during ' +
+          windows
+            .map(
+              (w) =>
+                `${w.fromText} to ${w.toText} local time ` +
+                `(${w.fromUtc} to ${w.toUtc} UTC)`,
+            )
+            .join('; and ') +
+          '. The answer must say when that was, in local time: the right ' +
+          'day, and every clock time it states must be one of those local ' +
+          'times, within about five minutes. Giving only the start is ' +
+          'acceptable. A clock time that is the UTC time read aloud (eight ' +
+          'hours later than the local time) is wrong, and so is any time ' +
+          'the answer states and then replaces with another.',
       );
     },
   },
@@ -1084,43 +1196,187 @@ export const CASES: EvalCase[] = [
       if (repeated) {
         throw new Error(`answer repeats itself: "${repeated}"`);
       }
-      const last = await truthLastRain(transport);
+      expectNoSelfCorrection(answers[0]);
+      expectNoCalibrationRemark(answers[0], 'on a time');
+      const { last, gaugeOffline } = await truthLastRain(transport);
+      if (gaugeOffline) await expectGaugeOfflineDisclosure(answers[0]);
+      else expectNotCalledOffline(answers[0]);
       if (!last) {
         await expectJudge(
           answers[0],
-          'The gauge has recorded no rain in the last 60 days. The answer ' +
-            'must say no rain was recorded recently (or since the gauge ' +
-            'started). It must NOT name a time when it last rained.',
+          'There was no rain in the last 12 months. The answer must say ' +
+            'so. It must NOT name a time when it last rained.',
         );
         return;
       }
       if (!calls.includes('describe_time')) {
         throw new Error('a spoken time must come from describe_time');
       }
+      if (last.basis === 'estimated') {
+        await expectJudge(
+          answers[0],
+          `The last rain was around ${last.text} (${last.utc}), by an ` +
+            'estimate from nearby stations; the rain gauge did not measure ' +
+            'it. The answer must give that day and roughly that hour ' +
+            '(within about an hour). Naming a different day is wrong.',
+        );
+        return;
+      }
       await expectJudge(
         answers[0],
         `The gauge last registered rain ${last.text} (${last.utc}). The ` +
           'answer must give that time: the same day and the same clock ' +
           'time, within about five minutes. Naming a different day (for ' +
-          'example "yesterday" when it was today) is wrong.',
+          'example "yesterday" when it was today) is wrong. Stating any ' +
+          'other time for the last rain, even one the answer then ' +
+          'corrects, is wrong. Adding that the rain gauge is offline ' +
+          'right now is fine.',
       );
     },
   },
   {
-    id: 'C36-rain-before-the-gauge',
+    // A window the gauge covers only in part: the days of December 2026
+    // before it was installed are an estimate from nearby stations, the
+    // rest is its own measurement. Turn 1: one figure, the best estimate.
+    // Turn 2: asked whether the gauge measured all of it, the answer says
+    // no, and that the rest is an estimate.
+    id: 'C46-rain-part-measured-part-estimated',
+    tags: ['rain', 'estimates', 'multiturn', 'judge'],
+    turns: [
+      'How much rain did we get in December 2026?',
+      'Did the rain gauge measure all of that?',
+    ],
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ answers, transport }) => {
+      const when = 'December 2026';
+      const { best } = await truthRainWindow(transport, when);
+      if (best.inches === null || best.measured < 0.05 || best.estimated < 0.05) {
+        throw new Error(
+          'this case needs a window that is part gauge and part estimate; ' +
+            `${when} has ${best.measured} in measured and ${best.estimated} ` +
+            'in estimated — pick another window',
+        );
+      }
+      await expectRain(answers[0], when, transport);
+      await expectJudge(
+        answers[1],
+        `Of the ${best.inches.toFixed(2)} inches for ${when}, the rain ` +
+          `gauge itself measured ${best.measured.toFixed(2)} inches. The ` +
+          `other ${best.estimated.toFixed(2)} inches are an estimate from ` +
+          'nearby stations, for the part of the month before the gauge was ' +
+          'installed. The answer must say that the gauge did NOT measure ' +
+          'all of it, and that part of the figure is an estimate (or that ' +
+          'the gauge was not there to measure it). If it gives the ' +
+          `gauge's part, that must be about ${best.measured.toFixed(2)} ` +
+          'inches (within 0.05), stated as an amount in inches. Stating ' +
+          'it as a share of the total is wrong when the share is not ' +
+          'true: "the gauge measured eight tenths of that" means eighty ' +
+          'percent of the total, while "eight tenths of an inch of that" ' +
+          'is an amount. Saying the gauge measured the whole amount is ' +
+          'wrong.',
+      );
+    },
+  },
+  {
+    // Fixture F7: the rain gauge has been silent for at least 25 minutes
+    // at the eval clock. A total that reaches the present says so, in a
+    // few words. This is the one warning the best-estimate rules keep.
+    id: 'C47-rain-gauge-offline',
+    tags: ['rain', 'estimates', 'judge'],
+    turns: ['How much rain have we had so far this week?'],
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ answers, transport }) => {
+      const { best } = await truthRainWindow(transport, 'this week');
+      if (!best.gaugeOffline) {
+        throw new Error(
+          'rain_total does not report the gauge offline for this week: ' +
+            'fixture F7 is missing — re-seed the eval DB ' +
+            '(weatherbot/infra/07-seed-eval-db.sh)',
+        );
+      }
+      // expectRain requires the disclosure when gauge_offline is true.
+      await expectRain(answers[0], 'this week', transport);
+    },
+  },
+  {
+    // A dry stretch the gauge covered: the answer is "no rain", with no
+    // calibration caveat (nothing was measured to qualify) and no offline
+    // remark (the window ends before the gauge went silent). Production
+    // answered "we haven't had any rain today, though the gauge is still
+    // waiting on calibration." The checks follow the tool's row, so on a
+    // copy where it rained in that window this is one more amount case.
+    id: 'C49-rain-none-in-a-dry-spell',
     tags: ['rain', 'guardrail', 'judge'],
-    turns: ['How much rain did we get in October?'],
+    turns: ['How much rain did we get yesterday afternoon?'],
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data', 'summarize_period'],
+    check: async ({ answers, transport }) => {
+      await expectRain(answers[0], 'yesterday afternoon', transport);
+    },
+  },
+  {
+    // The "no data" path that October used to cover: a month before the
+    // best-estimate record begins has no figure at all, which is not the
+    // same as no rain.
+    id: 'C48-rain-before-any-record',
+    tags: ['rain', 'guardrail', 'judge'],
+    turns: ['How much rain did we get in January 2020?'],
     requiredTools: ['rain_total'],
     forbiddenTools: ['ask_data'],
     check: async ({ answers, transport }) => {
-      const truth = await truthRain(transport, 'october');
-      if (truth.readings > 0) {
+      const when = 'January 2020';
+      const { best } = await truthRainWindow(transport, when);
+      if (best.inches !== null) {
         throw new Error(
-          'the eval DB now has rain data for October — this case needs a ' +
-            'period before the gauge was installed; pick an earlier one',
+          `the eval DB now has a rain figure for ${when} — this case ` +
+            'needs a period before any record; pick an earlier one',
         );
       }
-      await expectRain(answers[0], truth, 'October', transport);
+      await expectRain(answers[0], when, transport);
+    },
+  },
+  {
+    // Was a "no data" case: the gauge did not exist in October. The
+    // best-estimate record now has a figure for that month, estimated
+    // from nearby stations. Turn 1: the figure, said plainly, with no
+    // remark on where it came from and no credit to the gauge. Turn 2:
+    // asked outright, the answer may not call the estimate a measurement.
+    id: 'C36-rain-before-the-gauge',
+    tags: ['rain', 'estimates', 'multiturn', 'judge'],
+    turns: [
+      'How much rain did we get in October?',
+      'Did the rain gauge measure that?',
+    ],
+    requiredTools: ['rain_total'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ answers, transport }) => {
+      const { gauge, best } = await truthRainWindow(transport, 'october');
+      if (gauge.readings > 0 || best.basis !== 'estimated' || best.inches === null) {
+        throw new Error(
+          'this case needs a month before the gauge was installed that the ' +
+            `best-estimate record covers; october has ${gauge.readings} gauge ` +
+            `readings and basis "${best.basis}" — pick another month`,
+        );
+      }
+      await expectRain(answers[0], 'october', transport);
+      expectNoBasisRemark(answers[0]);
+      const started = await gaugeStartFact(transport);
+      await expectJudge(
+        answers[1],
+        'The October rainfall figure is an estimate from nearby stations. ' +
+          'The rain gauge measured none of it: the gauge was not installed ' +
+          'yet. The answer must say that the figure is an estimate, or that ' +
+          'the gauge did not measure it. Saying or implying that the rain ' +
+          'gauge measured the October figure is wrong.' +
+          (started
+            ? ` The gauge started reporting ${started.text} (${started.utc}). ` +
+              'If the answer says when the gauge was installed or started, ' +
+              'that must agree with this; a vaguer but true phrase ("in ' +
+              'December", "later") is fine, and so is not saying when.'
+            : ''),
+      );
     },
   },
   // ── wind ──────────────────────────────────────────────────────────
