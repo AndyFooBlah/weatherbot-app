@@ -141,6 +141,35 @@ jobs:
           url: https://weatherbot-app.web.app/
           ui-text: Continue with Google
 
+
+  # Hosting rewrites any unknown path to index.html, so a missing icon still
+  # answers 200 with the page. Check what comes back: an image by content
+  # type and by its first bytes. Its own job: a failure shows on the run, and
+  # does not roll the site back as a failed smoke test does.
+  icons:
+    name: icons are images
+    needs: deploy
+    if: needs.deploy.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Icons are images, not the page
+        run: |
+          set -euo pipefail
+          base="https://${SITE}.web.app"
+          check() { # path, content type, first bytes as hex
+            local path=$1 want_type=$2 want_magic=$3 body type magic
+            body=$(mktemp)
+            type=$(curl -fsS -o "$body" -w '%{content_type}' "$base$path")
+            magic=$(head -c $(( ${#want_magic} / 2 )) "$body" | od -An -tx1 | tr -d ' \n')
+            echo "$path: $type, $(wc -c < "$body" | tr -d ' ') bytes, starts $magic"
+            case "$type" in "$want_type"*) ;; *) echo "::error::$path is served as $type, not $want_type"; exit 1 ;; esac
+            [ "$magic" = "$want_magic" ] || { echo "::error::$path does not start like $want_type"; exit 1; }
+          }
+          check /apple-touch-icon.png image/png 89504e470d0a1a0a
+          check /favicon.ico image/ 00000100
+          check /favicon.svg image/svg+xml 3c737667
+
   rollback:
     name: roll back Hosting
     needs: [deploy, smoke]
