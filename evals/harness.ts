@@ -590,6 +590,17 @@ export async function truthEventsInWindow(
   return rows.map((r) => String(r.note ?? '')).filter(Boolean);
 }
 
+/** Every logged event with its time, newest first (list_events). */
+export async function truthEventMoments(
+  transport: ToolTransport,
+): Promise<Array<{ note: string; occurredAt: string }>> {
+  const rows = await callRows(transport, 'list_events', { row_limit: 100 });
+  return rows.map((r) => ({
+    note: String(r.note ?? ''),
+    occurredAt: new Date(String(r.occurred_at)).toISOString(),
+  }));
+}
+
 /** Newest observation timestamp across all sensors — used by the corpus
  * freshness guard (a stale static snapshot degrades relative-time cases
  * into no-data checks; re-seed for full coverage). */

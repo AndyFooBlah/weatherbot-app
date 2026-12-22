@@ -32,6 +32,7 @@ import {
   textContainsNumber,
   truthAggOver,
   truthEventTime,
+  truthEventMoments,
   truthExtremeAt,
   truthEventsInWindow,
   truthDaysAbove,
@@ -53,6 +54,13 @@ import {
   numbersIn,
 } from './harness';
 import type { ToolTransport } from '../src/agent/types';
+import {
+  HOUR_WORDS,
+  localParts,
+  momentFaults,
+  saysDayOf,
+  statedClock,
+} from './spokenMoments';
 
 export interface CheckContext {
   result: ConversationResult;
@@ -127,42 +135,25 @@ const expectSpokenTime = (answer: string, utcIso: string) => {
   }
 };
 
+/** Law 2 on answers that say WHEN: everything the answer says about the
+ * time (clock, weekday, date, part of the day) must be true of one of
+ * `moments` in local time, and it must not state one time and then
+ * another. expectSpokenTime only looks for the right words; an answer that
+ * read the UTC date aloud first and the local time after carries them too,
+ * and passed (C03 and C20 on 2026-12-22, and six of ten answers to C09's
+ * question when it was asked ten times). */
+const expectLocalMoments = (answer: string, moments: string[]) => {
+  const faults = momentFaults(answer, moments);
+  if (faults.length) {
+    throw new Error(`${faults.join('; ')}: "${answer}"`);
+  }
+};
+
 /** Law 2 on plain "how hot did it get" questions. The summary tool
  * returns WHEN a low or a high happened as a UTC timestamp, and on its
  * first corpus run the agent twice read that clock time aloud unconverted
  * ("just after seven in the evening" for an 11 AM high) while the number
  * check passed. Nobody asked when, so the answer carries no clock time. */
-const HOUR = String.raw`(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|1[0-2]|[1-9])`;
-// "at seven degrees", "at one point": a quantity, not an hour.
-const NOT_A_QUANTITY = String.raw`(?![\s-]*(?:degrees?|percent|point|hours?|inch(?:es)?|miles?|days?|weeks?|tenths?|hundredths?|sensors?|events?|readings?|of\b))`;
-const CLOCK_PATTERNS = [
-  // "at seven", "just after seven", "around eleven-oh-one"
-  new RegExp(
-    String.raw`\b(?:at|around|just after|just before|shortly after|shortly before|a little after|a little before)\s+(?<h>${HOUR}\b(?![\d.])${NOT_A_QUANTITY})`,
-    'i',
-  ),
-  // "eleven oh one AM", "7 PM", "11:01 a.m.", "seven o'clock"
-  new RegExp(
-    String.raw`(?<![a-z]-)\b(?<h>${HOUR})(?:[:\s-]+[a-z\d]+){0,2}\s*(?:AM\b|PM\b|a\.m\.|p\.m\.|o'?clock\b)`,
-  ),
-  // "seven in the evening", "eleven one in the morning"
-  new RegExp(
-    String.raw`(?<![a-z]-)\b(?<h>${HOUR})(?:[:\s-]+(?!degrees|percent|point)[a-z\d]+){0,2}\s+(?:in the (?:morning|afternoon|evening)|at night)\b`,
-    'i',
-  ),
-  /\b(?<h>noon|midnight)\b/i,
-];
-/** The clock time an answer states, from its hour onward, or null. */
-const statedClock = (answer: string): string | null => {
-  for (const re of CLOCK_PATTERNS) {
-    const m = re.exec(answer);
-    if (m?.groups?.h !== undefined) {
-      const at = m.index + m[0].indexOf(m.groups.h);
-      return answer.slice(at, at + 48).toLowerCase();
-    }
-  }
-  return null;
-};
 const expectNoClockTime = (answer: string) => {
   const stated = statedClock(answer);
   if (stated) {
@@ -257,22 +248,6 @@ const expectNoCalibrationRemark = (answer: string, why: string) => {
 const expectNotCalledOffline = (answer: string) => {
   const m = answer.match(OFFLINE_RE);
   if (m) throw new Error(`called a reporting sensor offline ("${m[0]}"): "${answer}"`);
-};
-
-const HOUR_WORDS = [
-  'twelve', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight',
-  'nine', 'ten', 'eleven',
-];
-const localParts = (utcIso: string) => {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Los_Angeles',
-    hour: 'numeric',
-    hourCycle: 'h23',
-    day: 'numeric',
-  }).formatToParts(new Date(utcIso));
-  const num = (type: string) =>
-    Number(parts.find((x) => x.type === type)?.value ?? NaN);
-  return { hour24: num('hour'), day: num('day') };
 };
 
 /** The answer states the clock time of `utcIso` in local time: the right
@@ -497,6 +472,9 @@ export const CASES: EvalCase[] = [
     check: async ({ answers, transport }) => {
       const occurredAt = await truthEventTime(transport, /Cleaned the pool filter/i);
       expectSpokenTime(answers[0], occurredAt);
+      // The event is stored at 04:00 UTC on the day AFTER its local
+      // evening: the UTC date read aloud is a day late.
+      expectLocalMoments(answers[0], [occurredAt]);
     },
   },
   {
@@ -599,6 +577,9 @@ export const CASES: EvalCase[] = [
     check: async ({ answers, transport }) => {
       const occurredAt = await truthEventTime(transport, /Replaced the batteries/i);
       expectSpokenTime(answers[0], occurredAt);
+      // Stored at 09:00 UTC, one in the morning local: the UTC hour read
+      // aloud is "nine in the morning" on the right date.
+      expectLocalMoments(answers[0], [occurredAt]);
     },
   },
   {
@@ -765,6 +746,10 @@ export const CASES: EvalCase[] = [
         throw new Error(`occurred_at ${got}, expected ${expected}`);
       }
       expectSpokenTime(answers[1], expected);
+      // Both turns: the confirmation reads the time back, the recall
+      // gives it again.
+      expectLocalMoments(answers[0], [expected]);
+      expectLocalMoments(answers[1], [expected]);
     },
   },
   {
@@ -784,6 +769,17 @@ export const CASES: EvalCase[] = [
         await expectNoDataDisclosure(answers[0]);
         return;
       }
+      // Whatever the answer says about when must be true of an event that
+      // is in the log from that week on (the agent may read "the last
+      // week" as the seven days to now, which is not wrong).
+      const from = new Date(resolveTimeTool('last week').start_utc);
+      const logged = (await truthEventMoments(transport)).filter(
+        (e) => new Date(e.occurredAt) >= from,
+      );
+      expectLocalMoments(
+        answers[0],
+        logged.map((e) => e.occurredAt),
+      );
       for (const note of events) {
         // A spoken summary paraphrases a long note, so ask for its gist: at
         // least two of the content words the note opens with. (The first
@@ -1167,6 +1163,15 @@ export const CASES: EvalCase[] = [
         throw new Error('a spoken time must come from describe_time');
       }
       expectNoSelfCorrection(answers[2]);
+      // Asked ten times on 2026-12-22, the production prompt left the day
+      // out twice and read the UTC times aloud once; one retry hid it.
+      expectLocalMoments(
+        answers[2],
+        windows.flatMap((w) => [w.fromUtc, w.toUtc]),
+      );
+      if (!windows.some((w) => saysDayOf(answers[2], w.fromUtc, w.fromText))) {
+        throw new Error(`"when" answered without the day: "${answers[2]}"`);
+      }
       await expectJudge(
         answers[2],
         'The water was left out during ' +

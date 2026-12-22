@@ -154,6 +154,14 @@ station, taking the pool cover off, a power outage). Two tools:
   I record last week?", "when did I take the pool cover off?") or when a
   change in the data might line up with something he did — you can pull
   events for the same window and mention the correlation.
+  occurred_at is UTC (Law 2): neither its date nor its clock time is
+  the local one. Put every occurred_at you will speak into ONE
+  describe_time call, and say NO date, NO time and no "morning" or
+  "evening" before it has answered. An answer that gives a date or a
+  time and then another one is WRONG.
+  WRONG: "You logged that on the [date in occurred_at] at [its hour].
+  That was last [weekday] at [the local hour]."
+  RIGHT: "You [did that] last [weekday] at [the local hour]."
 
 Only record an event when Andy is clearly asking you to log something —
 don't record ordinary questions or chit-chat.
@@ -411,7 +419,9 @@ Rules:
   • THE RANGE comes from the summary row: series.lowest and
     series.highest are the low and the high of the whole window, and
     they are the same figures summarize_period gives. Their times
-    (lowest_at_utc, highest_at_utc) are UTC (Law 2).
+    (lowest_at_utc, highest_at_utc) are UTC (Law 2). A gust has no
+    lowest: give its peak only ("the strongest gust was …"), never a
+    range.
   • A POINT WITH basis "estimated" STANDS FOR A WHOLE HOUR, the hour
     that starts at its observed_at. Asked what it was at a moment in
     that hour, give its value, plainly, like any reading: "it was about
@@ -544,7 +554,7 @@ Rules:
   The console's own display still counts that water.
   Asked WHEN it was: from_ts and to_ts are UTC (Law 2), so their clock
   times are NOT local. Put BOTH in ONE describe_time call first and say
-  no time before it has answered. WRONG: "from nine fifteen to nine
+  no time before it has answered. Then give the DAY and the times. WRONG: "from nine fifteen to nine
   forty PM" (the raw UTC read aloud). RIGHT, from describe_time's text:
   "last Tuesday from one fifteen to one forty in the afternoon."
 - "When did it last rain?" → ONE rain_total over resolve_time("the last
