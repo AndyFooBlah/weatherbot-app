@@ -34,7 +34,15 @@ import {
   recordCaseResult,
   writeScoreboard,
 } from './harness';
-import { BudgetError, defaultSpend, formatSummary } from './spend';
+import {
+  BudgetError,
+  assertBatchFits,
+  defaultSpend,
+  estimateBatch,
+  formatBatch,
+  formatRun,
+  formatSummary,
+} from './spend';
 import { createToolboxTransport } from './toolboxTransport';
 
 const apiKey = process.env.GEMINI_API_KEY;
@@ -42,7 +50,10 @@ const toolboxUrl = process.env.TOOLBOX_URL;
 const enabled = Boolean(apiKey && toolboxUrl);
 
 describe.skipIf(!enabled)('eval corpus', () => {
-  beforeAll(async () => {
+  // vitest insists the first argument be an object pattern; the suite, with
+  // its tasks and their run modes, is the second.
+  // eslint-disable-next-line no-empty-pattern
+  beforeAll(async ({}, suite) => {
     // Freshness guard: the eval DB is a static snapshot. Aggregate cases
     // over "today"/"last night" degrade into no-data-disclosure checks as
     // it ages — still valid, but less coverage. Re-seed for a full run:
@@ -56,15 +67,22 @@ describe.skipIf(!enabled)('eval corpus', () => {
           `infra/07-seed-eval-db.sh for full coverage.\n`,
       );
     }
-    process.stderr.write(`\n${formatSummary(defaultSpend().summary())}\n`);
+    // What this run is expected to cost, before its first conversation. A
+    // run that cannot finish inside the budget does not start.
+    const planned = suite.tasks.filter((t) => t.mode === 'run' || t.mode === 'queued').length;
+    const state = defaultSpend().summary();
+    const estimate = estimateBatch(planned, state);
+    process.stderr.write(`\n${formatSummary(state)}\n${formatBatch(estimate)}\n`);
+    assertBatchFits(estimate);
   }, 60_000);
 
   afterAll(() => {
-    process.stderr.write(`\n${formatSummary(defaultSpend().summary())}\n`);
+    const spend = defaultSpend();
+    process.stderr.write(`\n${formatRun(spend.run())}\n${formatSummary(spend.summary())}\n`);
     if (stoppedByBudget.length) {
       const cases = [...new Set(stoppedByBudget)];
       process.stderr.write(
-        `stopped by the budget: ${cases.length} cases did not run (${cases.join(', ')})\n`,
+        `stopped by the budget, not run: ${cases.join(', ')}\n`,
       );
     }
     const tooOften = writeScoreboard();

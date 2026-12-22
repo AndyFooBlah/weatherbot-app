@@ -14,16 +14,22 @@ import {
   BudgetError,
   LIVE_FLOOR_USD,
   PRICES,
+  PRICES_CHECKED_ON,
   RESERVE_USD,
   addUsage,
+  assertBatchFits,
   assertRoom,
   countedUsd,
   emptyTokens,
+  estimateBatch,
+  formatBatch,
+  formatRun,
   formatSummary,
   ledgerSpend,
   pacificDay,
   parseLedger,
   readBudget,
+  runTotals,
   summarize,
   usdOfTokens,
   writeBudget,
@@ -189,7 +195,91 @@ describe('the budget', () => {
   });
 });
 
+describe('a run', () => {
+  const live = (textIn: number, ok = true): LedgerEntry => ({
+    ...entry('2026-12-22T20:00:00.000Z', 0.03),
+    ok,
+    tokens: { ...emptyTokens(), textIn, cachedTextIn: 15_000, textOut: 40, audioOut: 300, reports: 2 },
+  });
+
+  it('adds up its conversations, its judge calls and its tokens by kind', () => {
+    const judge: LedgerEntry = {
+      ...entry('2026-12-22T20:01:00.000Z', 0.001, 'judge'),
+      tokens: { ...emptyTokens(), textIn: 200, textOut: 400, reports: 1 },
+    };
+    const t = runTotals([live(23_000), live(16_000, false), judge]);
+    expect(t).toMatchObject({ conversations: 2, failed: 1, judgeCalls: 1 });
+    expect(t.usd).toBeCloseTo(0.061, 6);
+    expect(t.tokens).toEqual({
+      textIn: 39_200,
+      audioIn: 0,
+      cachedTextIn: 30_000,
+      cachedAudioIn: 0,
+      textOut: 480,
+      audioOut: 600,
+      reports: 5,
+    });
+    const text = formatRun(t);
+    expect(text).toContain('this run: 2 conversations (1 failed), 1 judge call, estimated $0.06');
+    expect(text).toContain('39,200 text in, 30,000 cached text in, 480 text out, 600 audio out, 0 audio in');
+    expect(text).toContain(`list prices checked ${PRICES_CHECKED_ON}`);
+  });
+
+  it('carries the day its prices were checked', () => {
+    expect(PRICES_CHECKED_ON).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  });
+});
+
+describe('a batch, before it starts', () => {
+  const now = new Date('2026-12-22T21:00:00.000Z');
+  const budget: Budget = { approvedUsd: 2, since: '2026-12-22T19:00:00.000Z', note: 'test' };
+
+  it('is estimated from the number of conversations and what one has cost lately', () => {
+    const spent = [entry('2026-12-22T20:00:00.000Z', 0.04), entry('2026-12-22T20:01:00.000Z', 0.02)];
+    const e = estimateBatch(57, summarize(spent, budget, now));
+    expect(e.perConversationUsd).toBeCloseTo(0.03, 6);
+    expect(e.usd).toBeCloseTo(1.71, 6);
+    expect(e.leftUsd).toBeCloseTo(1.94, 6);
+    expect(e.fits).toBe(true);
+    expect(formatBatch(e)).toBe(
+      'this run: 57 conversations planned, estimated $1.71 at $0.030 each before retries; $1.94 is left in the budget',
+    );
+    expect(() => assertBatchFits(e)).not.toThrow();
+  });
+
+  it('does not start when the whole batch would not fit', () => {
+    const e = estimateBatch(100, summarize([], budget, now));
+    expect(e.usd).toBeCloseTo(2.5, 6);
+    expect(e.fits).toBe(false);
+    expect(() => assertBatchFits(e)).toThrow(BudgetError);
+    expect(() => assertBatchFits(e)).toThrow(/Not started: this run: 100 conversations planned, estimated \$2\.50/);
+  });
+
+  it('does not start without a budget, and says how to set one', () => {
+    const e = estimateBatch(1, summarize([], null, now));
+    expect(e.fits).toBe(false);
+    expect(formatBatch(e)).toContain('no budget is set');
+    expect(() => assertBatchFits(e)).toThrow(/npm run eval:budget/);
+  });
+});
+
 describe('the ledger on disk', () => {
+  it('totals only its own process as "this run"', () => {
+    const shared = mkdtempSync(join(tmpdir(), 'eval-spend-run-'));
+    try {
+      const tokens = { ...emptyTokens(), textIn: 100_000 };
+      const first = ledgerSpend({ dir: shared, env: {}, run: 'first' });
+      const second = ledgerSpend({ dir: shared, env: {}, run: 'second' });
+      first.record({ kind: 'live', model: LIVE, ok: true, tokens });
+      first.record({ kind: 'live', model: LIVE, ok: true, tokens });
+      second.record({ kind: 'live', model: LIVE, ok: true, tokens });
+      expect(first.run()).toMatchObject({ conversations: 2, tokens: { textIn: 200_000 } });
+      expect(second.run()).toMatchObject({ conversations: 1 });
+    } finally {
+      rmSync(shared, { recursive: true, force: true });
+    }
+  });
+
   let dir: string;
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'eval-spend-'));

@@ -13,9 +13,12 @@
 // ledger's folder says who approved the money and when.
 
 import {
+  formatRun,
   formatSummary,
+  pacificDay,
   readBudget,
   readLedger,
+  runTotals,
   spendDir,
   summarize,
   writeBudget,
@@ -29,6 +32,12 @@ function report(): void {
   const entries = readLedger(dir);
   console.log(`ledger: ${dir}`);
   console.log(formatSummary(summarize(entries, readBudget(dir), new Date())));
+
+  // Today by token kind, in the bill's terms: lay it beside the day's
+  // billing export to check the estimate.
+  const today = pacificDay(new Date());
+  const todays = entries.filter((e) => pacificDay(e.at) === today);
+  if (todays.length) console.log(formatRun(runTotals(todays), `today (${today}, Pacific)`));
 
   const runs = new Map<string, LedgerEntry[]>();
   for (const e of entries) runs.set(e.run, [...(runs.get(e.run) ?? []), e]);

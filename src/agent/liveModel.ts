@@ -29,9 +29,14 @@
  */
 export const WEATHERBOT_LIVE_MODEL = 'gemini-live-1';
 
+/** The day {@link WEATHERBOT_LIVE_MODEL_PRICE} was last read from the
+ * provider's pricing page. Change it whenever the prices are checked again;
+ * every eval run prints it beside its estimate. */
+export const WEATHERBOT_LIVE_MODEL_PRICE_CHECKED_ON = '2026-12-22';
+
 /**
  * List prices of {@link WEATHERBOT_LIVE_MODEL} in dollars per million tokens
- * (paid tier, read from the provider's pricing page on 2026-12-22).
+ * (paid tier).
  *
  * The app does not use them. The evals' spend ledger prices every
  * conversation with them (evals/spend.ts), and they sit here so that a model
