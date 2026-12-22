@@ -1,0 +1,238 @@
+// Copyright 2026 Andrew Brook
+// Licensed under the Apache License, Version 2.0
+//
+// The spend ledger and the budget guard (spend.ts). No model, no network:
+// token arithmetic, the ledger's totals, and the refusals.
+
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { WEATHERBOT_LIVE_MODEL as LIVE } from '../src/agent/liveModel';
+import { JUDGE_MODEL } from './harness';
+import {
+  BudgetError,
+  LIVE_FLOOR_USD,
+  PRICES,
+  RESERVE_USD,
+  addUsage,
+  assertRoom,
+  countedUsd,
+  emptyTokens,
+  formatSummary,
+  ledgerSpend,
+  pacificDay,
+  parseLedger,
+  readBudget,
+  summarize,
+  usdOfTokens,
+  writeBudget,
+  type Budget,
+  type LedgerEntry,
+} from './spend';
+
+const entry = (at: string, usd: number, kind: LedgerEntry['kind'] = 'live'): LedgerEntry => ({
+  at,
+  kind,
+  model: LIVE,
+  run: 'r',
+  ok: true,
+  tokens: emptyTokens(),
+  usdTokens: usd,
+  usd,
+});
+
+describe('token counts', () => {
+  it('splits a report into uncached and cached input, by modality', () => {
+    const t = addUsage(emptyTokens(), {
+      promptTokenCount: 16_000,
+      promptTokensDetails: [
+        { modality: 'TEXT', tokenCount: 15_500 },
+        { modality: 'AUDIO', tokenCount: 500 },
+      ],
+      cachedContentTokenCount: 15_100,
+      cacheTokensDetails: [
+        { modality: 'TEXT', tokenCount: 15_000 },
+        { modality: 'AUDIO', tokenCount: 100 },
+      ],
+      responseTokenCount: 90,
+      responseTokensDetails: [
+        { modality: 'AUDIO', tokenCount: 70 },
+        { modality: 'TEXT', tokenCount: 20 },
+      ],
+      thoughtsTokenCount: 30,
+      toolUsePromptTokenCount: 400,
+    });
+    expect(t).toEqual({
+      textIn: 500 + 400, // uncached prompt text, plus the tool results
+      audioIn: 400,
+      cachedTextIn: 15_000,
+      cachedAudioIn: 100,
+      textOut: 20 + 30, // spoken text, plus thoughts
+      audioOut: 70,
+      reports: 1,
+    });
+  });
+
+  it('with no breakdown, counts the prompt as text and the response as audio (the dearer side)', () => {
+    const t = addUsage(emptyTokens(), { promptTokenCount: 1_000, responseTokenCount: 50 });
+    expect(t).toMatchObject({ textIn: 1_000, audioIn: 0, textOut: 0, audioOut: 50 });
+  });
+
+  it('adds reports up, and ignores a missing one', () => {
+    let t = addUsage(emptyTokens(), { promptTokenCount: 100 });
+    t = addUsage(t, undefined);
+    t = addUsage(t, { promptTokenCount: 200, cachedContentTokenCount: 150 });
+    expect(t).toMatchObject({ textIn: 150, cachedTextIn: 150, reports: 2 });
+  });
+
+  it('never counts more cached tokens than the prompt held', () => {
+    const t = addUsage(emptyTokens(), { promptTokenCount: 100, cachedContentTokenCount: 500 });
+    expect(t).toMatchObject({ textIn: 0, cachedTextIn: 100 });
+  });
+});
+
+describe('dollars', () => {
+  const million = { ...emptyTokens(), textIn: 1_000_000, cachedTextIn: 1_000_000, audioOut: 1_000_000 };
+
+  it('prices cached input at the cached rate where the model has one', () => {
+    expect(usdOfTokens(million, LIVE)).toBeCloseTo(0.75 + 0.0375 + 12, 6);
+  });
+
+  it('prices any other model at the Live list prices with no cache discount', () => {
+    expect(usdOfTokens(million, 'some-other-model')).toBeCloseTo(0.75 + 0.75 + 12, 6);
+  });
+
+  it('has a price for the model the evals run and for the judge', () => {
+    expect(PRICES[LIVE]).toBeDefined();
+    expect(PRICES[JUDGE_MODEL]).toBeDefined();
+  });
+
+  it('a typical conversation comes to about what the bill showed', () => {
+    // 23,000 uncached and 20,000 cached text tokens in, about 300 audio and
+    // 1,100 text tokens out: the averages behind LIVE_FLOOR_USD.
+    const t = { ...emptyTokens(), textIn: 23_000, cachedTextIn: 20_000, audioOut: 300, textOut: 1_100 };
+    expect(usdOfTokens(t, LIVE)).toBeGreaterThan(0.02);
+    expect(usdOfTokens(t, LIVE)).toBeLessThan(0.03);
+  });
+
+  it('never counts a conversation for less than the floor', () => {
+    expect(countedUsd('live', 0.001)).toBe(LIVE_FLOOR_USD);
+    expect(countedUsd('live', 0.2)).toBe(0.2);
+    expect(countedUsd('judge', 0)).toBeGreaterThan(0);
+  });
+});
+
+describe('the ledger', () => {
+  it('reads what it can and skips a torn line', () => {
+    const text = `${JSON.stringify(entry('2026-12-22T20:00:00.000Z', 0.03))}\n{"at":"2026-12-22T20:0\n\n${JSON.stringify(entry('2026-12-22T20:01:00.000Z', 0.04))}\n`;
+    expect(parseLedger(text).map((e) => e.usd)).toEqual([0.03, 0.04]);
+  });
+
+  it('counts days and months on the Pacific calendar', () => {
+    // 07:30 UTC on the 23rd is 11:30 PM Pacific on the 22nd.
+    expect(pacificDay('2026-12-23T07:30:00.000Z')).toBe('2026-12-22');
+    expect(pacificDay('2026-12-23T08:30:00.000Z')).toBe('2026-12-23');
+  });
+
+  it('totals today, the month and the budget', () => {
+    const entries = [
+      entry('2026-11-30T20:00:00.000Z', 1.0), // last month
+      entry('2026-12-01T20:00:00.000Z', 2.0), // this month, before the budget
+      entry('2026-12-22T18:00:00.000Z', 0.5), // today, before the budget
+      entry('2026-12-22T20:00:00.000Z', 0.25), // today, inside the budget
+      entry('2026-12-22T20:05:00.000Z', 0.002, 'judge'),
+    ];
+    const budget: Budget = { approvedUsd: 12, since: '2026-12-22T19:00:00.000Z', note: 'owner, 22 December' };
+    const s = summarize(entries, budget, new Date('2026-12-22T21:00:00.000Z'));
+    expect(s.today.usd).toBeCloseTo(0.752, 6);
+    expect(s.today.conversations).toBe(2);
+    expect(s.month.usd).toBeCloseTo(2.752, 6);
+    expect(s.month.conversations).toBe(3);
+    expect(s.budget).toMatchObject({ approvedUsd: 12, since: budget.since });
+    expect(s.budget!.spentUsd).toBeCloseTo(0.252, 6);
+    expect(s.budget!.leftUsd).toBeCloseTo(11.748, 6);
+    expect(formatSummary(s)).toContain('$0.25 spent of $12.00 (owner, 22 December)');
+  });
+
+  it('says so when there is no budget', () => {
+    const s = summarize([], null, new Date('2026-12-22T21:00:00.000Z'));
+    expect(s.budget).toBeNull();
+    expect(s.averageLiveUsd).toBe(LIVE_FLOOR_USD);
+    expect(formatSummary(s)).toContain('none set');
+  });
+});
+
+describe('the budget', () => {
+  const budget: Budget = { approvedUsd: 1, since: '2026-12-22T19:00:00.000Z', note: 'test' };
+
+  it('refuses when no budget is set, and says how to set one', () => {
+    expect(() => assertRoom([], null, 'live')).toThrow(BudgetError);
+    expect(() => assertRoom([], null, 'live')).toThrow(/npm run eval:budget/);
+  });
+
+  it('lets a conversation start while one more fits', () => {
+    const spent = [entry('2026-12-22T20:00:00.000Z', 1 - RESERVE_USD.live)];
+    expect(() => assertRoom(spent, budget, 'live')).not.toThrow();
+  });
+
+  it('refuses once one more conversation might cross the line', () => {
+    const spent = [entry('2026-12-22T20:00:00.000Z', 1 - RESERVE_USD.live + 0.001)];
+    expect(() => assertRoom(spent, budget, 'live')).toThrow(/Eval budget reached: \$0\.94 spent of \$1\.00/);
+    // A judge call is small enough to still fit.
+    expect(() => assertRoom(spent, budget, 'judge')).not.toThrow();
+  });
+
+  it('counts only what was spent since the budget began', () => {
+    const before = [entry('2026-12-22T18:00:00.000Z', 50)];
+    expect(() => assertRoom(before, budget, 'live')).not.toThrow();
+  });
+});
+
+describe('the ledger on disk', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'eval-spend-'));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const tokens = { ...emptyTokens(), textIn: 100_000 };
+  const at = new Date('2026-12-22T20:00:00.000Z');
+
+  it('refuses without a budget file, then counts each conversation against one', () => {
+    const spend = ledgerSpend({ dir, env: {}, now: () => at, run: 'run-1' });
+    expect(() => spend.check('live')).toThrow(BudgetError);
+
+    writeBudget(dir, { approvedUsd: 0.2, since: '2026-12-22T19:00:00.000Z', note: 'test' });
+    expect(() => spend.check('live')).not.toThrow();
+
+    const written = spend.record({ kind: 'live', model: LIVE, label: 'C01', ok: true, tokens });
+    expect(written).toMatchObject({ at: at.toISOString(), run: 'run-1', usdTokens: 0.075, usd: 0.075 });
+    expect(JSON.parse(readFileSync(join(dir, 'ledger.jsonl'), 'utf8').trim())).toEqual(written);
+
+    spend.record({ kind: 'live', model: LIVE, ok: false, tokens });
+    // 0.15 spent of 0.20: one more conversation (up to 0.06) no longer fits.
+    expect(() => spend.check('live')).toThrow(/Eval budget reached: \$0\.15 spent of \$0\.20/);
+    expect(spend.summary().budget).toMatchObject({ approvedUsd: 0.2 });
+  });
+
+  it('a second process sees what the first one spent', () => {
+    writeBudget(dir, { approvedUsd: 0.1, since: '2026-12-22T19:00:00.000Z', note: 'test' });
+    ledgerSpend({ dir, env: {}, now: () => at }).record({ kind: 'live', model: LIVE, ok: true, tokens });
+    expect(() => ledgerSpend({ dir, env: {}, now: () => at }).check('live')).toThrow(BudgetError);
+  });
+
+  it('EVAL_BUDGET_USD caps a machine that has no budget file, and never overrides a file', () => {
+    expect(readBudget(dir, { EVAL_BUDGET_USD: '0.5' })).toMatchObject({ approvedUsd: 0.5 });
+    expect(readBudget(dir, { EVAL_BUDGET_USD: 'lots' })).toBeNull();
+    writeBudget(dir, { approvedUsd: 2, since: '2026-12-22T19:00:00.000Z', note: 'file' });
+    expect(readBudget(dir, { EVAL_BUDGET_USD: '500' })).toMatchObject({ approvedUsd: 2, note: 'file' });
+  });
+
+  it('treats a damaged budget file as no budget', () => {
+    writeFileSync(join(dir, 'budget.json'), '{not json');
+    expect(readBudget(dir, {})).toBeNull();
+  });
+});

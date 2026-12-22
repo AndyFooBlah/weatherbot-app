@@ -181,12 +181,14 @@ retry covers that here.
 
 One run opens about 20 short sessions and takes under two minutes. The
 cost is mostly text input: the system instruction and the tool declarations
-are roughly 8,500 tokens and are billed on every turn. At the
+are read in full by every new session (about 15,000 tokens on 2026-12-22;
+see "What the evals cost" below for how later reads are billed). At the
 `gemini-3.8-live` prices checked on 2026-11-15 ($0.75 per million text input
 tokens, $3 and $12 per million audio input and output tokens; VoiceCommon's
 registry records `gemini-live-1` at the same price) a run is an
 estimated **$0.20 to $0.40**. This is an estimate from token counts, not a
-figure read from a bill.
+figure read from a bill. Apart from its one test that goes through the eval
+driver, this suite is not written to the evals' spend ledger.
 
 ---
 
@@ -230,9 +232,63 @@ ten once read as a pass every time. So the scoreboard keeps both attempts:
 - A first attempt that never reached an answer, because the API refused or
   dropped the session, is listed apart and is not counted against the case.
 
-Every attempt is a paid conversation with the Live API. A full run holds
-about as many conversations as there are cases; count them before a long
-round of repeated runs.
+### What the evals cost
+
+Every attempt is a paid conversation with the Live API, and every judged
+case adds a small paid call. Measured on a bill (2026-12-22, about 400
+corpus conversations on `gemini-live-1`): **about $0.025 a conversation**,
+so a full corpus run is about $1.50. A conversation that draws a chart costs
+about twice that.
+
+Where it goes. Text input is about three quarters of the bill.
+
+- The system instruction and the tool declarations are about 15,000 tokens,
+  and every new session reads them once at the full price. Every eval
+  conversation is a new session, so that first read is close to half the
+  cost of a typical one.
+- Later reads in the same session are cached on `gemini-live-1` and billed
+  at a twentieth of the price, so a second or third turn adds little. The
+  cache does not carry over to the next session. `gemini-3.8-live` lists no
+  cached price: there, every turn pays for the whole prompt again, and the
+  same corpus costs several times as much.
+- Tool results are input too. A day of five-minute readings for a chart is
+  about 90,000 characters.
+
+A day of repeated ten-times batteries once ran the key into its project's
+monthly spending cap, which then refused every session, the app's included.
+Nothing was adding the conversations up. Since then the driver keeps a
+ledger and will not run past a budget (`evals/spend.ts`):
+
+- **No budget, no conversation.** The driver refuses to open a session
+  until a budget is set, and again once the next conversation might cross
+  it. A budget is the owner's to approve; record who approved it and when:
+
+  ```bash
+  npm run eval:budget -- 12 "<who approved it and when>"
+  npm run eval:spend     # today, this month, the budget, the last runs
+  ```
+
+- Every conversation and judge call is written to
+  `~/.weatherbot-evals/ledger.jsonl` (`EVAL_SPEND_DIR` moves it) with its
+  token counts and an estimate of its cost. The folder is outside the
+  repository because the total that matters is the key's, across every
+  checkout that runs evals with it. A corpus run prints the totals before
+  and after.
+- A case the budget stopped is reported as stopped, fails the run, and is
+  kept out of the scoreboard and its retry history.
+- On a machine with no budget file (CI), `EVAL_BUDGET_USD` caps what that
+  machine's ledger may reach. It never overrides a budget file.
+
+Before a batch, work out what it will cost from the number of conversations
+and the average `npm run eval:spend` prints, and compare it with what is
+left. Spend repetitions where they buy information: ten times each on the
+cases under test and their neighbors, not on the whole corpus.
+
+Limits. The ledger's figures are estimates from token counts and list
+prices, with a floor of the measured average for each conversation until
+the token estimate has been checked against a bill. The provider's own spend
+page lags by about ten minutes. Sessions opened elsewhere with the same key
+(the app, the live suite, another machine) are not in the ledger.
 
 The eval database is a static snapshot and it ages. Cases about "today" or
 "last week" then have no ground truth and some fail for that reason alone; the
@@ -240,8 +296,7 @@ run prints how stale the snapshot is. Re-seed it from the backend repository
 (`weatherbot/infra/07-seed-eval-db.sh`) for full coverage. When comparing two
 runs, compare them on the same snapshot.
 
-A full corpus run costs an estimated $1 to $2 (about 40 Live sessions with the
-full instruction and tool list on every turn, plus the judge calls).
+A full corpus run costs about $1.50; see "What the evals cost" above.
 
 ### Results on record
 

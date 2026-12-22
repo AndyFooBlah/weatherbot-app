@@ -79,6 +79,10 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.LIVE_TEST_GEMINI_API_KEY }}
           LIVE_RESULTS_FILE: ${{ runner.temp }}/live-results.jsonl
+          # The suite's one test that goes through the eval driver needs a
+          # budget (evals/spend.ts). A fresh runner has an empty ledger, so
+          # this caps that test at a few conversations.
+          EVAL_BUDGET_USD: '0.25'
         run: npm run test:live
 
       # Results are already redacted by the kit; this step has no key in scope.

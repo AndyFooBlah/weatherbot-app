@@ -32,6 +32,7 @@ describe.skipIf(!enabled)('headless driver live smoke', () => {
           transport: createToolboxTransport(toolboxUrl!),
           apiKey,
           debug: true,
+          label: 'driver-smoke',
         },
       );
 

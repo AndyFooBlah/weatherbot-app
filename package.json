@@ -17,7 +17,9 @@
     "test:watch": "vitest",
     "test:live": "vitest run --config vitest.live.config.ts",
     "eval:smoke": "vitest run evals/driverSmoke.test.ts",
-    "eval:corpus": "vitest run evals/corpus.test.ts"
+    "eval:corpus": "vitest run evals/corpus.test.ts",
+    "eval:spend": "npx tsx evals/spendCli.ts report",
+    "eval:budget": "npx tsx evals/spendCli.ts budget"
   },
   "dependencies": {
     "@andyfooblah/voice-common": "^0.17.3",

@@ -19,6 +19,11 @@
 // the run fails when a case that needed one today has needed one in more
 // than a fifth of its last ten runs (evals/results/history.jsonl; see
 // scoreboard.ts).
+//
+// Every conversation is paid. The driver will not open one without a
+// budget (npm run eval:budget), writes each to a ledger, and stops when the
+// budget is reached; the run prints the day's and the month's totals before
+// and after (spend.ts, and TESTING.md, "What the evals cost").
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CASES } from './cases';
@@ -29,6 +34,7 @@ import {
   recordCaseResult,
   writeScoreboard,
 } from './harness';
+import { BudgetError, defaultSpend, formatSummary } from './spend';
 import { createToolboxTransport } from './toolboxTransport';
 
 const apiKey = process.env.GEMINI_API_KEY;
@@ -50,9 +56,17 @@ describe.skipIf(!enabled)('eval corpus', () => {
           `infra/07-seed-eval-db.sh for full coverage.\n`,
       );
     }
+    process.stderr.write(`\n${formatSummary(defaultSpend().summary())}\n`);
   }, 60_000);
 
   afterAll(() => {
+    process.stderr.write(`\n${formatSummary(defaultSpend().summary())}\n`);
+    if (stoppedByBudget.length) {
+      const cases = [...new Set(stoppedByBudget)];
+      process.stderr.write(
+        `stopped by the budget: ${cases.length} cases did not run (${cases.join(', ')})\n`,
+      );
+    }
     const tooOften = writeScoreboard();
     if (tooOften.length) {
       throw new Error(
@@ -64,6 +78,10 @@ describe.skipIf(!enabled)('eval corpus', () => {
     }
   });
 
+  // Cases the budget stopped. They are not failures of the agent, so they
+  // stay out of the scoreboard and its retry history; the run still fails.
+  const stoppedByBudget: string[] = [];
+
   for (const c of CASES) {
     const title = `${c.id} ${c.tags.map((t) => `[${t}]`).join('')}`;
     it(title, { timeout: 240_000, retry: 1 }, async () => {
@@ -73,7 +91,7 @@ describe.skipIf(!enabled)('eval corpus', () => {
       try {
         const turns =
           typeof c.turns === 'function' ? await c.turns(transport) : c.turns;
-        result = await runConversation(turns, { transport, apiKey });
+        result = await runConversation(turns, { transport, apiKey, label: c.id });
 
         if (c.requiredTools?.length) {
           const traj = await expectToolsUsed(result.events, c.requiredTools);
@@ -101,6 +119,10 @@ describe.skipIf(!enabled)('eval corpus', () => {
           trajectory: result.toolCalls.map((x) => x.name),
         });
       } catch (err) {
+        if (err instanceof BudgetError) {
+          stoppedByBudget.push(c.id);
+          throw err;
+        }
         recordCaseResult({
           id: c.id,
           tags: c.tags,

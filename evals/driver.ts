@@ -69,6 +69,7 @@ import { weatherbotLiveConnectParams } from '../src/agent/liveConfig';
 import { buildDeclarations } from '../src/agent/toolDeclarations';
 import { WEATHERBOT_LIVE_MODEL } from '../src/agent/liveModel';
 import type { ToolTransport } from '../src/agent/types';
+import { addUsage, defaultSpend, emptyTokens, type SpendGuard } from './spend';
 
 /**
  * Production Live model, re-exported from the agent core so the evals and the
@@ -124,6 +125,12 @@ export interface DriverOptions {
   debug?: boolean;
   /** Max ms to wait for the server to accept the setup (default 30s). */
   connectTimeoutMs?: number;
+  /** What to call this conversation in the spend ledger (the case id). */
+  label?: string;
+  /** The spend ledger and budget (default: the files in EVAL_SPEND_DIR; see
+   * spend.ts). The driver asks it before opening a session and will not
+   * open one that does not fit the budget. Tests hand in `memorySpend()`. */
+  spend?: SpendGuard;
 }
 
 /**
@@ -139,6 +146,11 @@ export async function runConversation(
   const apiKey = opts.apiKey ?? process.env.GEMINI_API_KEY;
   if (!apiKey) throw new Error('GEMINI_API_KEY is required (env or opts.apiKey)');
   const model = opts.model ?? WEATHERBOT_LIVE_MODEL;
+  // Before anything is sent anywhere: a conversation that does not fit the
+  // budget does not start (BudgetError).
+  const spend = opts.spend ?? defaultSpend();
+  spend.check('live');
+  let tokens = emptyTokens();
   const turnTimeoutMs = opts.turnTimeoutMs ?? 90_000;
   const settleMs = opts.settleMs ?? 3_000;
   const debug = opts.debug ?? false;
@@ -188,6 +200,7 @@ export async function runConversation(
 
   const onmessage = async (msg: LiveServerMessage) => {
     lastActivity = Date.now();
+    if (msg.usageMetadata) tokens = addUsage(tokens, msg.usageMetadata);
     const sc = msg.serverContent;
     if (sc?.outputTranscription?.text) {
       currentBotText += sc.outputTranscription.text;
@@ -353,6 +366,8 @@ export async function runConversation(
   };
 
   const answers: string[] = [];
+  const startedAt = Date.now();
+  let finished = false;
   try {
     for (const turn of turns) {
       events.push({ type: 'user', text: turn });
@@ -375,12 +390,24 @@ export async function runConversation(
       answers.push(answer);
       log(`answer: ${answer.slice(0, 200)}`);
     }
+    finished = true;
   } finally {
     try {
       session.close();
     } catch {
       /* already closed */
     }
+    // A conversation that threw half way was billed for what it did.
+    spend.record({
+      kind: 'live',
+      model,
+      label: opts.label ?? process.env.EVAL_LABEL,
+      turns: turns.length,
+      toolCalls: toolCalls.length,
+      ms: Date.now() - startedAt,
+      ok: finished,
+      tokens,
+    });
   }
 
   return { events, answers, toolCalls, endSessionRequested };
