@@ -436,7 +436,10 @@ export interface CaseResult {
   ok: boolean;
   ms: number;
   error?: string;
+  /** The last turn's answer. */
   answer?: string;
+  /** Every turn's answer, so a multi-turn case can be read in full. */
+  answers?: string[];
   trajectory?: string[];
 }
 
@@ -572,13 +575,30 @@ export async function findEstimatedOutdoorDay(
   );
 }
 
-/** Ground truth for "when did it last rain?": the last counted increment,
- * found by walking local days backward with truthRain (a year of raw
- * readings would not fit one observations_in_range call). Spoken form
- * via describe_time, the path the agent must use. */
-export async function truthLastRain(
-  transport: ToolTransport,
-): Promise<{ utc: string; text: string } | null> {
+/**
+ * When it last rained, and what that rests on. rain_total over the last
+ * 12 months says whether the last rain is the gauge's own increment
+ * ("measured") or the end of an hour the best-estimate layer put rain in
+ * ("estimated"), and whether the gauge is silent now. A measured time is
+ * then found a second way, from the raw counter, day by day (truthRain);
+ * the two must agree. An estimated time is the tool's word: the harness
+ * has no second route to the layer's tables.
+ */
+export async function truthLastRain(transport: ToolTransport): Promise<{
+  last: { utc: string; text: string; basis: 'measured' | 'estimated' } | null;
+  gaugeOffline: boolean;
+}> {
+  const best = await bestRain(transport, 'the last 12 months');
+  if (!best.lastRainAt || !best.lastRainBasis) {
+    return { last: null, gaugeOffline: best.gaugeOffline };
+  }
+  const say = (utc: string) => describeTimeTool(utc)[0].text;
+  if (best.lastRainBasis === 'estimated') {
+    return {
+      last: { utc: best.lastRainAt, text: say(best.lastRainAt), basis: 'estimated' },
+      gaugeOffline: best.gaugeOffline,
+    };
+  }
   for (let back = 0; back <= 60; back++) {
     const d = new Date(Date.now() - back * 86_400_000);
     const label = d.toLocaleDateString('en-US', {
@@ -588,13 +608,25 @@ export async function truthLastRain(
     });
     const truth = await truthRain(transport, label);
     if (truth.lastRainAt) {
+      if (
+        Math.abs(Date.parse(truth.lastRainAt) - Date.parse(best.lastRainAt)) >
+        60_000
+      ) {
+        throw new Error(
+          `rain_total says the gauge last registered rain at ${best.lastRainAt}; ` +
+            `the raw counter says ${truth.lastRainAt}`,
+        );
+      }
       return {
-        utc: truth.lastRainAt,
-        text: describeTimeTool(truth.lastRainAt)[0].text,
+        last: { utc: truth.lastRainAt, text: say(truth.lastRainAt), basis: 'measured' },
+        gaugeOffline: best.gaugeOffline,
       };
     }
   }
-  return null;
+  throw new Error(
+    `rain_total says the gauge last registered rain at ${best.lastRainAt}, ` +
+      'but the raw counter shows no rain in the last 60 days',
+  );
 }
 
 export interface ExcludedDay {
@@ -743,8 +775,118 @@ export function numbersIn(text: string): number[] {
 
 // ─── Rain ground truth (independent of the rain_total tool) ─────────────
 
+/**
+ * What rain_total itself reports for a window: the best-estimate figure
+ * and what it rests on. The part estimated from nearby stations comes from
+ * the best-estimate layer's own tables, which the harness has no second
+ * route to, so that part is the tool's word. The part the gauge measured
+ * is checked against truthRain (see truthRainWindow).
+ */
+export interface BestRain {
+  /** The answer: measured plus estimated. Null when there is no figure. */
+  inches: number | null;
+  measured: number;
+  estimated: number;
+  basis: 'measured' | 'estimated' | 'none';
+  hoursEstimated: number;
+  hoursMissing: number;
+  /** The gauge is silent now and the window reaches into the silence. */
+  gaugeOffline: boolean;
+  lastRainAt: string | null;
+  lastRainBasis: 'measured' | 'estimated' | null;
+  /** The gauge's own notes (calibration, test readings), as returned. */
+  gaugeNotes: string;
+}
+
+export async function bestRain(
+  transport: ToolTransport,
+  when: string,
+): Promise<BestRain> {
+  const range = resolveTimeTool(when);
+  const rows = await callRows(transport, 'rain_total', {
+    from_ts: range.start_utc,
+    to_ts: range.end_utc,
+  });
+  const row = rows[0];
+  if (!row || !('basis' in row) || !('gauge_offline' in row)) {
+    throw new Error(
+      'rain_total did not return basis / gauge_offline: the eval toolbox ' +
+        'is older than this corpus (weatherbot/infra/08-deploy-eval-toolbox.sh)',
+    );
+  }
+  const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
+  const iso = (v: unknown) =>
+    v === null || v === undefined ? null : new Date(String(v)).toISOString();
+  return {
+    inches:
+      row.rain_inches === null || row.rain_inches === undefined
+        ? null
+        : Number(row.rain_inches),
+    measured: num(row.measured_inches),
+    estimated: num(row.estimated_inches),
+    basis: String(row.basis) as BestRain['basis'],
+    hoursEstimated: num(row.hours_estimated),
+    hoursMissing: num(row.hours_missing),
+    gaugeOffline: row.gauge_offline === true,
+    lastRainAt: iso(row.last_rain_at),
+    lastRainBasis:
+      row.last_rain_basis === null || row.last_rain_basis === undefined
+        ? null
+        : (String(row.last_rain_basis) as 'measured' | 'estimated'),
+    gaugeNotes: String(row.gauge_notes ?? ''),
+  };
+}
+
+export interface RainWindowTruth {
+  /** The gauge's part, computed here from the raw counter. */
+  gauge: RainTruth;
+  /** The best-estimate figure, as rain_total reports it. */
+  best: BestRain;
+}
+
+/**
+ * Both views of one window, with the tool's measured part held to the
+ * harness's own sum: where the gauge covered the whole window the two
+ * figures must be the same to the hundredth, and the tool may never credit
+ * the gauge with more than its counter shows.
+ */
+export async function truthRainWindow(
+  transport: ToolTransport,
+  when: string,
+): Promise<RainWindowTruth> {
+  const [gauge, best] = await Promise.all([
+    truthRain(transport, when),
+    bestRain(transport, when),
+  ]);
+  const off = (a: number, b: number) => Math.abs(a - b) > 0.011;
+  if (best.measured > gauge.inches + 0.011) {
+    throw new Error(
+      `rain_total credits the gauge with ${best.measured} in for ${when}; ` +
+        `its raw counter shows ${gauge.inches} in`,
+    );
+  }
+  if (gauge.readings === 0 && best.measured !== 0) {
+    throw new Error(
+      `rain_total reports ${best.measured} in measured for ${when}, ` +
+        'a window with no gauge readings',
+    );
+  }
+  if (
+    best.basis === 'measured' &&
+    (best.inches === null || off(best.inches, gauge.inches))
+  ) {
+    throw new Error(
+      `rain_total says ${best.inches} in (measured) for ${when}; the raw ` +
+        `counter says ${gauge.inches} in`,
+    );
+  }
+  return { gauge, best };
+}
+
 export interface RainTruth {
-  /** Rainfall with exclusion windows applied (what rain_total reports). */
+  /** Rainfall the GAUGE measured, exclusion windows applied. This is the
+   * whole answer only where the gauge covered the window; the answer
+   * rain_total gives is BestRain.inches. */
   inches: number;
   readings: number;
   /** Water in the window that fell in an exclusion window (not rain). */

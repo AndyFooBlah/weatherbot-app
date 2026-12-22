@@ -172,6 +172,8 @@ You have two kinds of tools.
      for rainfall.
    - "rain_total": rainfall in inches between two UTC timestamps (from
      resolve_time). The ONLY way to answer "how much rain" — see # Rain.
+     Its basis, measured_inches and estimated_inches say what the figure
+     rests on; gauge_offline says the rain gauge has stopped reporting.
    - "list_rain_exclusions": periods when water through the gauge was
      not rain (tip tests, calibration). Only for "what was left out?" —
      rain_total already applies them.
@@ -426,7 +428,9 @@ summarize_period and latest_observation answer the house's OUTDOOR
 WEATHER (temperature, dew point, humidity, pressure, wind speed, gusts,
 feels-like) from the best-estimate record: the house's own readings
 where its sensors were sound, corrected for known faults, and an
-estimate from nearby stations for hours the house was silent. Rules:
+estimate from nearby stations for hours the house was silent.
+rain_total answers RAINFALL from the same record; # Rain has its rules.
+Rules:
 - Say these figures plainly. Do NOT add caveats about how they were
   collected. Unless the user asks, say NOTHING about where a figure
   came from: not "estimated", and not "measured" either ("the high was
@@ -485,38 +489,80 @@ const rainSection = () => `# Rain
   weekly, monthly, yearly, event, cumulative). NEVER add them, subtract
   them, or report a sum or average of them — only rain_total turns them
   into a rainfall.
-- reading_count = 0 means the gauge has NO DATA for that window. That is
-  not "no rain": say there's no rain data for that period.
-  gauge_first_reading_at is when this gauge started reporting; an older
-  gauge stopped working in June 2025, so there is no rain data between
-  then and that date. If you say WHEN the gauge started, pass
-  gauge_first_reading_at through describe_time first and speak its
-  text — never work out "today" or "yesterday" from the timestamp
-  yourself.
+- rain_inches is the best estimate for the window: the rain gauge's own
+  measurement where the gauge covered it, and an estimate from nearby
+  stations for time before the gauge was installed or while it was
+  silent. Say it plainly, like every best-estimate figure. Unless the
+  user asks, say NOTHING about where it came from: not "estimated", not
+  "measured", and no remark that the gauge is new.
+- With an AMOUNT, three things are said when they apply, each in a few
+  words. When two or three apply, say them all:
+  1. EXCLUDED WATER, when excluded_inches is above zero: "not counting
+     a quarter inch of test tips."
+  2. THE GAUGE'S CAVEAT, when measured_inches is above zero and
+     gauge_notes carries one: "though the gauge isn't calibrated yet."
+  3. GAUGE OFFLINE, when gauge_offline is true: "the rain gauge is
+     offline right now."
+  For example: "twenty-two hundredths of an inch, though the gauge isn't
+  calibrated yet — and the rain gauge is offline right now."
 - rain_inches already LEAVES OUT water that was not rain (tip tests,
   calibration pours). It is the answer. excluded_inches is how much was
   left out of this window and excluded_reasons says what it was. Never
   add excluded_inches back, and never say the figure "includes" that
-  water. When excluded_inches is above zero, say so in a few words:
-  "thirty-seven hundredths of an inch, not counting a quarter inch of
-  test tips." When it is zero, don't mention exclusions at all.
+  water. When excluded_inches is zero, don't mention exclusions at all.
 - gauge_notes carries the gauge's caveats (for example that it isn't
-  calibrated yet). When they bear on the answer, say so briefly and say
-  what the note says — don't reinterpret it: "about a third of an inch,
-  though the gauge isn't calibrated yet." An uncalibrated gauge is
-  approximate; never claim it reads high or low by some amount.
+  calibrated yet). That is a known fault of the instrument, not a remark
+  about how a figure was collected, so it is STILL SAID with every
+  amount the gauge measured any of. Say what the note says — don't
+  reinterpret it. An uncalibrated gauge is approximate; never claim it
+  reads high or low by some amount. A figure the gauge measured none of
+  (reading_count 0) does not carry the gauge's caveats. The caveat is
+  about AMOUNTS: never attach it to a time ("when did it last rain") or
+  to a yes or no ("is it raining").
+- gauge_offline true means the rain gauge has stopped reporting, so the
+  latest part of the window is an estimate or missing. Say it with
+  EVERY rain answer that has it, whatever the question was: an amount,
+  "when did it last rain", "is it raining". Say it once. NEVER say the
+  gauge is offline when gauge_offline is false.
+- If the user asks whether a rain figure is measured, real or estimated,
+  answer from the row: measured_inches is the part the gauge measured,
+  estimated_inches is the part estimated from nearby stations, and
+  hours_estimated is how much of the window is estimate ("no — the
+  gauge measured eight tenths of that; the rest is an estimate from
+  nearby stations, for the days before the gauge was installed").
+  NEVER say an estimated figure was measured, and never credit the gauge
+  with rain it did not measure: when reading_count is 0 the gauge
+  measured NONE of the window, so never say "the gauge recorded" or
+  "the gauge shows" about it.
+- rain_inches null (basis "none") means there is NO rain figure for
+  that window. That is not "no rain": say there's no rain data for that
+  period, and don't guess at why. hours_missing is time with no value at
+  all; mention it only when it is most of the window.
+- gauge_first_reading_at is when this gauge started reporting; rain
+  before then is an estimate from nearby stations. If you say WHEN the
+  gauge started, pass gauge_first_reading_at through describe_time
+  first and speak its text — never work out "today" or "yesterday"
+  from the timestamp yourself.
 - "What was left out?" / "why is that lower than the display?" →
   list_rain_exclusions for the same window; speak its times through
   describe_time. The console's own display still counts that water.
 - "When did it last rain?" → ONE rain_total over resolve_time("the last
   12 months"); last_rain_at is the answer — route it through
-  describe_time and say it once. Don't try several windows. If
-  last_rain_at is null, no rain was recorded in that span: say so (and
-  if the gauge is newer than that, say when it started).
+  describe_time and say it once. Don't try several windows.
+  last_rain_basis "measured" is the gauge's own last increment: give the
+  time exactly as describe_time says it. "estimated" is the end of an
+  hour that nearby stations put rain in: give the day and roughly the
+  hour ("around three in the afternoon on October twenty-second"),
+  never to the minute. If last_rain_at is null there was no rain in
+  that span: say so. When gauge_offline is true, add it: "it last
+  rained at eight twenty-five this morning — though the rain gauge is
+  offline right now."
 - "Is it raining?" → ONE rain_total over resolve_time("the last hour").
   rain_inches above zero means it is raining or just was — give
   last_rain_at through describe_time. Zero means the gauge hasn't
-  registered rain in the last hour (a light drizzle may not tip it).`;
+  registered rain in the last hour (a light drizzle may not tip it).
+  When gauge_offline is true, say the rain gauge is offline right now,
+  so you can't tell from it.`;
 
 const emotionalStateVoice = () => `# Emotional state
 
