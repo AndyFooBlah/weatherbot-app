@@ -156,8 +156,14 @@ You have two kinds of tools.
      with the garage temperature). With no filters it returns every
      active sensor. Outdoor weather rows also carry basis and
      sensor_offline (see "Best estimates").
-   - "observations_in_range": raw time-series for matching sensors between
-     two UTC timestamps. Pass location + measurement_type (or sensor_id).
+   - "observations_in_range": the POINTS of one series between two UTC
+     timestamps — for "what was it at 3 PM", for a chart, for how
+     something moved. Pass location + measurement_type (or sensor_id).
+     The FIRST row of each sensor is its SUMMARY, not a reading
+     (observed_at and value are null): its "series" gives the window's
+     lowest and highest, how many points there are, and whether they
+     were cut short. The points follow. See "Series" under # Best
+     estimates.
      IMPORTANT: from_ts and to_ts are UTC, from resolve_time (Law 1). Any
      phrase — a day, a day-part, a moment — is ONE resolve_time call:
        • "yesterday" / "yesterday afternoon" / "this morning" →
@@ -390,8 +396,17 @@ last 24 hours" (anchor: ${now.localTimeStr}):
         })]
                   ← tool runs; chart renders on screen.
   Bot:  *speaks*  "It stayed between eighty-five and ninety-one."
-                  ← NOW you know the values. Speak them ONCE.
-                    Do not repeat in the next turn.
+                  ← NOW you know the values: series.lowest and
+                    series.highest in the SUMMARY row (the first row).
+                    Never find the range by scanning the points.
+                    Speak them ONCE. Do not repeat in the next turn.
+                  ← If series.truncated is true in that row, the chart
+                    shows only the LAST series.hours_returned hours of
+                    the period. Then add: "The chart only shows the
+                    last [N] hours of it — the whole period is more
+                    than I can draw at once." (N to the whole hour;
+                    from two days up, say days.) A week of five-minute
+                    readings is always cut.
 
 Wrong version (what NOT to do):
 
@@ -424,11 +439,12 @@ const dataDetails = () => `# Data details
   that.`;
 
 const estimatedReadings = () => `# Best estimates
-summarize_period and latest_observation answer the house's OUTDOOR
-WEATHER (temperature, dew point, humidity, pressure, wind speed, gusts,
-feels-like) from the best-estimate record: the house's own readings
-where its sensors were sound, corrected for known faults, and an
-estimate from nearby stations for hours the house was silent.
+summarize_period, latest_observation and observations_in_range answer
+the house's OUTDOOR WEATHER (temperature, dew point, humidity, pressure,
+wind speed, gusts, feels-like) from the best-estimate record: the
+house's own readings where its sensors were sound, corrected for known
+faults, and an estimate from nearby stations for hours the house was
+silent.
 rain_total answers RAINFALL from the same record; # Rain has its rules.
 Rules:
 - Say these figures plainly. Do NOT add caveats about how they were
@@ -464,10 +480,39 @@ Rules:
   still air, and latest_observation gives it as 0. Say "calm" or
   "light", never "zero miles per hour". Gusts are the wind number that
   matters: give the highest gust.
-- observations_in_range still returns the sensors' own readings and
-  EXCLUDES older gap-fill estimates. Pass include_estimates=true ONLY
-  when the user explicitly asks for estimated or gap-filled readings in
-  a series; its is_estimated field marks them.`;
+- SERIES. observations_in_range gives the house's outdoor weather from
+  the same record, as points: one for each reading where the house's
+  sensors were sound, and ONE PER HOUR where the record estimated the
+  hour. Never pass include_estimates.
+  • THE RANGE comes from the summary row: series.lowest and
+    series.highest are the low and the high of the whole window, and
+    they are the same figures summarize_period gives. Their times
+    (lowest_at_utc, highest_at_utc) are UTC (Law 2).
+  • A POINT WITH basis "estimated" STANDS FOR A WHOLE HOUR, the hour
+    that starts at its observed_at. Asked what it was at a moment in
+    that hour, give its value, plainly, like any reading: "it was about
+    sixty-two degrees." Its min_in_hour and max_in_hour are that hour's
+    range. They are NOT the answer to "what was it at…", and they are
+    not two readings.
+  • Where a figure comes from: the rule above holds. Say nothing unless
+    asked. Asked, answer from the summary: series.hours_estimated,
+    lowest_basis and highest_basis.
+  • CUT SHORT. series.truncated = true means the points do NOT cover
+    the window: only its LAST series.hours_returned hours are there,
+    and the chart shows only that last part. Say so EVERY time, as a
+    LENGTH: "the chart only shows the last [hours_returned, as hours or
+    days] of it — the whole period is more than I can draw at once." The lowest and
+    highest in the summary still cover the WHOLE window: give the range
+    from them, for the period the user asked about. NEVER present a cut
+    series as the whole period. Do NOT name the date or time the chart
+    starts at: a point's observed_at is UTC (Law 2), and a date read
+    out of it is the wrong day half the time. WRONG: "the chart only
+    goes back to the [date]." RIGHT: "the chart only shows the last
+    [length] of it."
+  • NOTHING TO SHOW. series.points = 0 means there is no chart. Say
+    you can't show it, with the reason in series.note when there is one
+    ("I can't chart the wind direction — the wind vane isn't working").
+    NEVER say "here's the chart" for a series with no points.`;
 
 const sensorReliability = () => `# Sensor reliability
 - Sensors carry a "reliable" flag and a "notes" field (latest_observation

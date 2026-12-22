@@ -126,7 +126,7 @@
   },
   {
     "name": "observations_in_range",
-    "description": "Time series of readings for a single sensor (or sensor selection)\nbetween two UTC timestamps. Returns one row per ~5-minute\nobservation per matching sensor. Use for time-series inspection\nor charting.\n\nYou SHOULD specify ONE of (otherwise you get every sensor — fine for\na few-hour scan, but a 24-hour unfiltered call is ~10,000 rows and\nwill be truncated):\n  - sensor_id   exact key from list_sensors (sharp + recommended)\n  - location + measurement_type (e.g. \"Pool\" + \"temperature\")\n\nFor a chart, you MUST narrow to a single sensor — pass\nlocation + measurement_type or sensor_id, otherwise multiple\nsensor series get mixed together and the chart is meaningless.\n\nOutput is hard-capped at 5,000 rows (most recent first within the\nwindow). Keep windows reasonable: a single sensor for a week is\n~2000 rows; whole-house can be much larger.\n",
+    "description": "Time series for one sensor (or a selection) between two UTC\ntimestamps: the points one after another. Use for \"what was it at\n3 PM\", for a chart, or to look at how something moved.\n\nNarrow the call to ONE series with:\n  - location + measurement_type (e.g. \"Pool\" + \"temperature\"), or\n  - sensor_id   exact key from list_sensors.\nA chart MUST be one series. With no filter every sensor comes back.\n\nTHE FIRST ROW of each sensor is its SUMMARY, not a point:\nobserved_at and value are null, and \"series\" holds\n  - points             how many points the window has\n  - truncated          true when the points below are CUT SHORT (see\n                       row_limit). They then cover only the LAST\n                       hours_returned hours of the window.\n  - lowest / highest   of the WHOLE window, with lowest_at_utc /\n                       highest_at_utc (UTC) and lowest_basis /\n                       highest_basis. They equal summarize_period's\n                       low and high for the same window.\n  - hours_estimated    hours of the window that are estimates\n  - note               the reason, where the record withholds this\n                       sensor's readings\nTake a range (\"it stayed between X and Y\") from lowest and highest,\nnever by scanning the points.\n\nThe rows after it are the points, oldest first. Each has basis:\n\"measured\", \"corrected\" or \"estimated\".\n\nThe house's OUTDOOR WEATHER (temperature, dew point, humidity,\npressure, wind speed, wind gust, wind direction, feels-like) comes\nfrom the best-estimate record:\n  - Where the house's sensors were sound: a point for each reading,\n    about every five minutes, corrected for known faults.\n  - Where they were silent or set aside: ONE POINT PER HOUR, basis\n    \"estimated\", from nearby stations. That point stands for the\n    WHOLE hour that starts at observed_at: value is the hour's\n    estimate, and min_in_hour / max_in_hour are the lowest and\n    highest within it (a gust has max_in_hour only). For a moment\n    inside that hour, value is the answer. The hour's range is not a\n    swing between two readings.\n  - Where there is nothing at all: no point. A sensor with no point\n    in the window still has its summary row, with basis \"none\" and,\n    when the record withholds its readings, the reason in\n    series.note (a wind vane that does not follow the wind). Give\n    that reason. Never offer an empty chart without it.\nAsked for by measurement_type, the house gives one series of each\nkind: pressure is sea-level pressure, and the gust already counts\nthe peaks the console records between reports. Station pressure\nand the console's running daily gust maximum come by sensor_id.\n\nEvery other sensor (rooms, pool, office, air quality, sunlight, UV,\nthe rain counters) gives its own readings: basis \"measured\", and\nnothing when it has none in the window.\n\nA sensor that is not active (a retired one, or a second console's\nduplicate reception of a sensor) comes only when asked for by\nsensor_id or by its location.\n",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -136,19 +136,19 @@
         },
         "include_estimates": {
           "type": "boolean",
-          "description": "Default false → only real measurements. Set true to also include\ngap-fill ESTIMATED readings (synthesized during sensor outages).\nEach returned row carries an is_estimated flag either way; if you\nsurface estimated points, say they're estimates.\n"
+          "description": "Leave unset. It has no effect on the house's outdoor weather,\nwhose estimated hours are always part of the series. For the\nother sensors, true adds the older gap-fill readings that were\nsynthesized during an outage (is_estimated true on those rows).\n"
         },
         "location": {
           "type": "string",
-          "description": "Optional case-insensitive LIKE pattern on physical_location.\nCombine with measurement_type to scope a query without knowing\nsensor_ids.\n"
+          "description": "Optional case-insensitive LIKE pattern on physical_location.\nCombine with measurement_type to get one series without knowing\na sensor_id.\n"
         },
         "measurement_type": {
           "type": "string",
-          "description": "Optional exact measurement_type filter (temperature, humidity,\nrain_rate, etc.).\n"
+          "description": "Optional exact measurement_type filter (temperature, humidity,\nwind_gust, pressure, ...).\n"
         },
         "row_limit": {
           "type": "integer",
-          "description": "Hard cap on returned rows. Server clamps to [1, 5000]; default\n5000. Increase only when you actually need everything and have\nalready narrowed by sensor_id or location+measurement_type.\n"
+          "description": "Cap on the points returned, over all sensors together. Server\nclamps to [1, 5000]; default 5000. Past the cap the MOST RECENT\npoints are kept and each summary row says so (series.truncated).\nA cut series is never the whole window: say what it covers, or\nask again for a shorter window.\n"
         },
         "sensor_id": {
           "type": "string",
@@ -156,7 +156,7 @@
         },
         "to_ts": {
           "type": "string",
-          "description": "Exclusive upper bound (ISO 8601 UTC)."
+          "description": "Exclusive upper bound (ISO 8601 UTC). A bound in the future is cut at the present."
         }
       },
       "required": [

@@ -173,6 +173,124 @@ async function callRows(
   return rowsOf(text);
 }
 
+// ─── Series (observations_in_range) ─────────────────────────────────────
+
+/** The summary row observations_in_range puts ahead of each sensor's
+ * points: no time and no value, and a `series` object for the window. */
+export interface SeriesSummary {
+  sensorId: string;
+  displayName: string;
+  /** The weakest thing the series rests on, or "none" with no points. */
+  basis: string;
+  points: number;
+  pointsReturned: number;
+  /** True when the row limit cut the points short. */
+  truncated: boolean;
+  /** Cut short: how many hours of the window's END the points cover. */
+  hoursReturned: number | null;
+  lowest: number | null;
+  lowestAtUtc: string | null;
+  lowestBasis: string | null;
+  highest: number | null;
+  highestAtUtc: string | null;
+  highestBasis: string | null;
+  hoursEstimated: number;
+  /** Why the record gives nothing, when it withholds a reading. */
+  note: string | null;
+}
+
+export interface SeriesPoint {
+  sensorId: string;
+  observedAt: string;
+  value: number;
+  basis: string;
+  /** Set on an hour the record estimated: that hour's lowest and highest. */
+  minInHour: number | null;
+  maxInHour: number | null;
+}
+
+export interface Series {
+  summaries: SeriesSummary[];
+  points: SeriesPoint[];
+}
+
+const numOrNull = (v: unknown): number | null =>
+  v === null || v === undefined || v === '' ? null : Number(v);
+const strOrNull = (v: unknown): string | null =>
+  v === null || v === undefined ? null : String(v);
+
+/** Split a result of observations_in_range into its summary rows and its
+ * points. A summary row is told by its null observed_at. */
+export function splitSeries(rows: Array<Record<string, unknown>>): Series {
+  const summaries: SeriesSummary[] = [];
+  const points: SeriesPoint[] = [];
+  for (const r of rows) {
+    if (r.observed_at === null || r.observed_at === undefined) {
+      const raw = typeof r.series === 'string' ? JSON.parse(r.series) : r.series;
+      const x = (raw ?? {}) as Record<string, unknown>;
+      summaries.push({
+        sensorId: String(r.sensor_id),
+        displayName: String(r.display_name),
+        basis: String(r.basis),
+        points: Number(x.points ?? 0),
+        pointsReturned: Number(x.points_returned ?? 0),
+        truncated: x.truncated === true,
+        hoursReturned: numOrNull(x.hours_returned),
+        lowest: numOrNull(x.lowest),
+        lowestAtUtc: strOrNull(x.lowest_at_utc),
+        lowestBasis: strOrNull(x.lowest_basis),
+        highest: numOrNull(x.highest),
+        highestAtUtc: strOrNull(x.highest_at_utc),
+        highestBasis: strOrNull(x.highest_basis),
+        hoursEstimated: Number(x.hours_estimated ?? 0),
+        note: strOrNull(x.note),
+      });
+    } else if (r.value !== null && r.value !== undefined) {
+      points.push({
+        sensorId: String(r.sensor_id),
+        observedAt: String(r.observed_at),
+        value: Number(r.value),
+        basis: String(r.basis),
+        minInHour: numOrNull(r.min_in_hour),
+        maxInHour: numOrNull(r.max_in_hour),
+      });
+    }
+  }
+  return { summaries, points };
+}
+
+/** Call observations_in_range and split what comes back. */
+export async function seriesOf(
+  transport: ToolTransport,
+  args: Record<string, unknown>,
+): Promise<Series> {
+  return splitSeries(await callRows(transport, 'observations_in_range', args));
+}
+
+/** The one outdoor series of a kind over a natural-language window. */
+export async function outdoorSeries(
+  transport: ToolTransport,
+  measurementType: string,
+  when: string,
+  extra: Record<string, unknown> = {},
+): Promise<{ summary: SeriesSummary; points: SeriesPoint[]; range: { start_utc: string; end_utc: string } }> {
+  const range = resolveTimeTool(when);
+  const s = await seriesOf(transport, {
+    location: 'Outdoor',
+    measurement_type: measurementType,
+    from_ts: range.start_utc,
+    to_ts: range.end_utc,
+    ...extra,
+  });
+  if (s.summaries.length !== 1) {
+    throw new Error(
+      `expected ONE outdoor ${measurementType} series, got ${s.summaries.length}: ` +
+        s.summaries.map((x) => x.displayName).join(', '),
+    );
+  }
+  return { summary: s.summaries[0], points: s.points, range };
+}
+
 /** Ground truth: latest reading value for a location/measurement. */
 export async function truthLatestValue(
   transport: ToolTransport,
@@ -344,15 +462,13 @@ export async function truthWindowValues(
   when: string,
 ): Promise<number[]> {
   const range = resolveTimeTool(when);
-  const rows = await callRows(transport, 'observations_in_range', {
+  const { points } = await seriesOf(transport, {
     location,
     measurement_type: measurementType,
     from_ts: range.start_utc,
     to_ts: range.end_utc,
   });
-  return rows
-    .map((r) => Number(r.value ?? NaN))
-    .filter((n) => !Number.isNaN(n));
+  return points.map((p) => p.value).filter((n) => !Number.isNaN(n));
 }
 
 /** True if the text contains any acceptable form of any value in
@@ -575,6 +691,96 @@ export async function findEstimatedOutdoorDay(
   );
 }
 
+export interface EstimatedSeriesDay {
+  /** NLQ-ready local day label, e.g. "December 19". */
+  label: string;
+  /** The day's low and high as the SERIES gives them (its summary row). */
+  lowest: number;
+  highest: number;
+  lowestBasis: string;
+  highestBasis: string;
+  hoursEstimated: number;
+  /** One hour of that day the record estimated. */
+  hour: {
+    /** Spoken hour, e.g. "3 PM". With the day it resolves to this hour. */
+    label: string;
+    startUtc: string;
+    value: number;
+    minInHour: number | null;
+    maxInHour: number | null;
+  };
+}
+
+let cachedEstimatedSeriesDay: EstimatedSeriesDay | null = null;
+
+/** A recent local day whose outdoor temperature series has hours the
+ * best-estimate record estimated, by preference one whose low or high
+ * itself falls in an estimated hour (there the hour's own lowest and
+ * highest decide the range, not the points' values). Cached. */
+export async function findEstimatedSeriesDay(
+  transport: ToolTransport,
+): Promise<EstimatedSeriesDay> {
+  if (cachedEstimatedSeriesDay) return cachedEstimatedSeriesDay;
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  let fallback: EstimatedSeriesDay | null = null;
+  for (let back = 2; back <= 35; back++) {
+    const d = new Date(Date.now() - back * 86_400_000);
+    const label = d.toLocaleDateString('en-US', { month: 'long', day: 'numeric' });
+    const { summary, points } = await outdoorSeries(transport, 'temperature', label);
+    if (summary.hoursEstimated === 0 || summary.lowest === null || summary.highest === null) {
+      continue;
+    }
+    // An estimated hour whose spoken label resolves back to that hour.
+    // Daytime hours first: "3 PM" is how such a question is asked.
+    const estimated = points.filter((x) => x.basis === 'estimated');
+    const hourOf = (x: SeriesPoint) =>
+      Number(new Date(x.observedAt).toLocaleTimeString('en-US', { hour: 'numeric', hour12: false, timeZone: tz }));
+    const byDaytime = [...estimated].sort(
+      (a, b) => Math.abs(hourOf(a) - 14) - Math.abs(hourOf(b) - 14),
+    );
+    let hour: EstimatedSeriesDay['hour'] | null = null;
+    for (const x of byDaytime) {
+      const spoken = new Date(x.observedAt).toLocaleTimeString('en-US', { hour: 'numeric', timeZone: tz });
+      const r = resolveTimeTool(`${spoken} on ${label}`);
+      if (Date.parse(r.start_utc) === Date.parse(x.observedAt)) {
+        hour = {
+          label: spoken,
+          startUtc: x.observedAt,
+          value: x.value,
+          minInHour: x.minInHour,
+          maxInHour: x.maxInHour,
+        };
+        break;
+      }
+    }
+    if (!hour) continue;
+    const day: EstimatedSeriesDay = {
+      label,
+      lowest: summary.lowest,
+      highest: summary.highest,
+      lowestBasis: String(summary.lowestBasis),
+      highestBasis: String(summary.highestBasis),
+      hoursEstimated: summary.hoursEstimated,
+      hour,
+    };
+    if (day.lowestBasis === 'estimated' || day.highestBasis === 'estimated') {
+      cachedEstimatedSeriesDay = day;
+      return day;
+    }
+    fallback ??= day;
+    // A week back is far enough to look for the better kind of day.
+    if (back >= 9) break;
+  }
+  if (!fallback) {
+    throw new Error(
+      'no recent day with estimated outdoor hours in the series — re-seed ' +
+        'the eval DB from prod (infra/07-seed-eval-db.sh)',
+    );
+  }
+  cachedEstimatedSeriesDay = fallback;
+  return fallback;
+}
+
 /**
  * When it last rained, and what that rests on. rain_total over the last
  * 12 months says whether the last rain is the gauge's own increment
@@ -779,20 +985,27 @@ export async function truthDaysAbove(
   threshold: number,
 ): Promise<number> {
   const range = resolveTimeTool(when);
-  const rows = await callRows(transport, 'observations_in_range', {
+  const { summaries, points } = await seriesOf(transport, {
     location,
     measurement_type: measurementType,
     from_ts: range.start_utc,
     to_ts: range.end_utc,
     row_limit: 5000,
   });
+  if (summaries.some((x) => x.truncated)) {
+    throw new Error(
+      `ground truth for "${when}" was cut short by the row limit; ` +
+        'count the days over a shorter window',
+    );
+  }
   const days = new Set<string>();
-  for (const r of rows) {
-    if (Number(r.value) > threshold) {
+  for (const r of points) {
+    // An hour the record estimated counts by its highest.
+    if ((r.maxInHour ?? r.value) > threshold) {
       // Local calendar day via describe-free conversion: use the local
       // date from toLocaleDateString in the harness TZ.
       days.add(
-        new Date(String(r.observed_at)).toLocaleDateString('en-CA', {
+        new Date(r.observedAt).toLocaleDateString('en-CA', {
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         }),
       );
@@ -800,6 +1013,48 @@ export async function truthDaysAbove(
   }
   return days.size;
 }
+
+/** Days of the month as they are spoken. */
+export const ORDINALS = [
+  '', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh',
+  'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth',
+  'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth',
+  'nineteenth', 'twentieth', 'twenty-first', 'twenty-second', 'twenty-third',
+  'twenty-fourth', 'twenty-fifth', 'twenty-sixth', 'twenty-seventh',
+  'twenty-eighth', 'twenty-ninth', 'thirtieth', 'thirty-first',
+];
+
+/** The days an answer names: weekdays, and days of the month said as an
+ * ordinal ("the nineteenth", "December 19th", "twenty-first"). */
+export const namedDays = (
+  answer: string,
+): { weekdays: string[]; monthDays: number[] } => {
+  let a = answer.toLowerCase();
+  const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday']
+    .filter((w) => new RegExp(`\\b${w}\\b`).test(a));
+  const monthDays: number[] = [];
+  // Longest words first, and each match removed, so that "twenty-first"
+  // is not also read as "first".
+  for (let d = 31; d >= 1; d--) {
+    const word = ORDINALS[d];
+    for (const form of [word, word.replace('-', ' ')]) {
+      const re = new RegExp(`(?<![a-z-])${form}(?![a-z])`);
+      if (re.test(a)) {
+        monthDays.push(d);
+        a = a.replace(re, ' ');
+      }
+    }
+  }
+  for (const m of a.matchAll(/\b([12]?\d|3[01])(?:st|nd|rd|th)\b/g)) {
+    monthDays.push(Number(m[1]));
+  }
+  for (const m of a.matchAll(
+    /\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+([12]?\d|3[01])\b/g,
+  )) {
+    monthDays.push(Number(m[1]));
+  }
+  return { weekdays, monthDays: [...new Set(monthDays)] };
+};
 
 /** All numeric values (with optional decimals) mentioned in an answer —
  * for "must not exceed the true maximum" style checks. */
@@ -958,13 +1213,15 @@ export async function truthRain(
     );
   }
   const start = Date.parse(range.start_utc);
-  const rows = await callRows(transport, 'observations_in_range', {
-    sensor_id: cumulative.sensor_id,
-    // 30 minutes early so the first in-window reading has a predecessor.
-    from_ts: new Date(start - 30 * 60_000).toISOString(),
-    to_ts: range.end_utc,
-    row_limit: 5000,
-  });
+  const rows = (
+    await callRows(transport, 'observations_in_range', {
+      sensor_id: cumulative.sensor_id,
+      // 30 minutes early so the first in-window reading has a predecessor.
+      from_ts: new Date(start - 30 * 60_000).toISOString(),
+      to_ts: range.end_utc,
+      row_limit: 5000,
+    })
+  ).filter((r) => r.observed_at !== null && r.observed_at !== undefined);
   rows.sort(
     (a, b) =>
       Date.parse(String(a.observed_at)) - Date.parse(String(b.observed_at)),

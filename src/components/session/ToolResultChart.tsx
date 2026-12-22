@@ -17,13 +17,19 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 
+import { thinByTime, toChartPoints } from './chartPoints';
+
 const PRIMARY = '#0ea5e9'; // Tailwind sky-500, matches the Tap-to-talk button
 const AXIS = '#94a3b8'; // Tailwind slate-400
 
 // Tools post-narrow-schema (`observations_in_range`, `summarize_period`)
 // return rows in a uniform shape:
 //   { observed_at, sensor_id, display_name, physical_location,
-//     measurement_type, unit, value }    ← observations_in_range
+//     measurement_type, unit, value, basis, min_in_hour, max_in_hour }
+//                                        ← observations_in_range, after one
+//                                          summary row per sensor (null
+//                                          observed_at and value, a
+//                                          `series` object)
 //   { sensor_id, display_name, physical_location, measurement_type, unit,
 //     min_value, max_value, avg_value, basis, ... }
 //                                        ← summarize_period (a wind gust
@@ -41,13 +47,6 @@ function isFiniteNum(v: unknown): boolean {
     return Number.isFinite(n);
   }
   return false;
-}
-
-/** Subsample to keep render cheap on a 2000-row week-long query. */
-function decimate<T>(arr: T[], maxPoints = 500): T[] {
-  if (arr.length <= maxPoints) return arr;
-  const step = Math.ceil(arr.length / maxPoints);
-  return arr.filter((_, i) => i % step === 0);
 }
 
 /** First non-null value of a key across rows — used to read the row-level
@@ -242,7 +241,8 @@ export function ToolResultChart({ toolName, data }: ToolResultChartProps) {
   const rows = data as Record<string, unknown>[];
 
   if (toolName === 'observations_in_range') {
-    // Narrow shape: every row has {observed_at, value, display_name, unit}.
+    // Narrow shape: every row has {observed_at, value, display_name, unit};
+    // each sensor's first row is its summary and carries the label too.
     return (
       <TimeSeriesChart
         data={rows}
@@ -323,21 +323,11 @@ function TimeSeriesChart({ data, forcedMetric, labelOverride }: TimeSeriesChartP
   const yField = forcedMetric?.yField ?? 'value';
   if (!yField) return null;
 
-  const points = decimate(
-    data
-      .map((row) => {
-        const x = row[xField];
-        const y = row[yField];
-        return {
-          t: typeof x === 'string' ? new Date(x).getTime() : NaN,
-          v: typeof y === 'number' ? y : null,
-        };
-      })
-      .filter((p) => Number.isFinite(p.t) && p.v != null) as Array<{
-      t: number;
-      v: number;
-    }>,
-  );
+  // A summary row (observations_in_range puts one ahead of each sensor's
+  // points) has no time and no value and drops out here. An hour the
+  // best-estimate record filled in is one point; on this time axis it is
+  // a stretch of line at the hour's value.
+  const points = thinByTime(toChartPoints(data, xField, yField));
 
   if (points.length < 2) return null;
 
