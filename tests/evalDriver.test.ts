@@ -231,18 +231,23 @@ describe('eval driver', () => {
         emit(turnComplete());
       },
     });
-    const { transport } = stubTransport();
-    transport.callTool = vi.fn(async () => {
-      throw new Error('toolbox tools/call error: invalid tool name: tool with name "thinker:lookup_sensor" does not exist');
-    });
-    await runConversation(['Find the sensor'], { ...FAST, transport });
+    const { transport, callTool } = stubTransport();
+    const result = await runConversation(['Find the sensor'], { ...FAST, transport });
 
     const reply = session.sendToolResponse.mock.calls[0][0] as {
       functionResponses: Array<{ id: string; name: string; response: { result: string } }>;
     };
     expect(reply.functionResponses[0].id).toBe('call_1');
     expect(reply.functionResponses[0].name).toBe('thinker_lookup_sensor');
-    expect(reply.functionResponses[0].response.result).toContain('does not exist');
+    // As VoiceCommon's hook does from 0.17.3: the call is answered here, with
+    // the tools that do exist, and never reaches the app's dispatcher or the
+    // toolbox. The trace keeps the call as the model made it.
+    expect(callTool).not.toHaveBeenCalled();
+    const answer = reply.functionResponses[0].response.result;
+    expect(answer).toContain('no tool named "thinker:lookup_sensor"');
+    expect(answer).toContain('latest_observation');
+    expect(answer).toContain('resolve_time');
+    expect(result.toolCalls.map((c) => c.name)).toEqual(['thinker:lookup_sensor']);
   });
 
   it('difference 4: acknowledges endSession like the hook, records it, and keeps the conversation going', async () => {

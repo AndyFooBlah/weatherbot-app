@@ -13,6 +13,13 @@
 // another declared name, or under an undeclared name made of letters, digits,
 // underscores, dots and dashes all keep the session open. The id matches the
 // reply to the call; the name only has to be well formed.
+//
+// From VoiceCommon 0.17.3 the library's hook does both parts in production:
+// it resolves the name before it calls the app, replies under a well-formed
+// name, and answers a call that matches no declared tool itself, without
+// passing it to the app. The eval driver uses the library's own helpers. What
+// stays here is the dispatcher's resolution, a second line for any caller
+// that hands it the model's name unresolved.
 
 /** The declared tool a called name refers to: the name itself when it is
  * declared, otherwise the part after its last colon when THAT is declared.
@@ -25,19 +32,4 @@ export function resolveToolName(called: string, known: readonly string[]): strin
     if (known.includes(tail)) return tail;
   }
   return called;
-}
-
-const WELL_FORMED = /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/;
-
-/** A name that is safe to put in a function response. A well-formed name is
- * kept; anything else has its offending characters replaced, so that a tool
- * the model invented under a malformed name still gets its "does not exist"
- * answer instead of ending the session. */
-export function wireSafeToolName(name: string): string {
-  if (WELL_FORMED.test(name)) return name;
-  const cleaned = name
-    .replace(/[^A-Za-z0-9_.-]/g, '_')
-    .replace(/^[^A-Za-z_]/, '_')
-    .slice(0, 64);
-  return cleaned || 'unknown_tool';
 }

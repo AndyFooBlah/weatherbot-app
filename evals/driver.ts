@@ -55,6 +55,9 @@ import {
   LIVE_API_VERSION,
   buildLiveConnectConfig,
   getLiveModelInfo,
+  resolveToolName,
+  unknownToolResult,
+  wireSafeToolName,
 } from '@andyfooblah/voice-common/testing';
 import { createDispatcher } from '../src/agent/dispatcher';
 import {
@@ -64,7 +67,6 @@ import {
 } from '../src/agent/instructionBuilder';
 import { weatherbotLiveConnectParams } from '../src/agent/liveConfig';
 import { buildDeclarations } from '../src/agent/toolDeclarations';
-import { resolveToolName, wireSafeToolName } from '../src/agent/toolNames';
 import { WEATHERBOT_LIVE_MODEL } from '../src/agent/liveModel';
 import type { ToolTransport } from '../src/agent/types';
 
@@ -201,9 +203,12 @@ export async function runConversation(
         // declared tool; every reply goes out under `replyName`, because a
         // function response under a malformed name closes the session with
         // 1007 (issue 91). The hook in VoiceCommon is the production
-        // counterpart of this loop.
+        // counterpart of this loop, and from 0.17.3 the two share the
+        // library's helpers: same resolution, same reply name, and the
+        // same answer for a call that matches no declared tool.
         const calledAs = fc.name ?? '(unnamed)';
-        const name = resolveToolName(calledAs, [...toolNames, END_SESSION_TOOL_NAME]);
+        const declared = [...toolNames, END_SESSION_TOOL_NAME];
+        const name = resolveToolName(calledAs, declared);
         const replyName = wireSafeToolName(name);
         if (name !== calledAs) log(`tool called as ${calledAs}; treating it as ${name}`);
         const args = (fc.args ?? {}) as Record<string, unknown>;
@@ -229,6 +234,19 @@ export async function runConversation(
                 response: { result: 'ok' },
                 ...(silent ? { scheduling: FunctionResponseScheduling.SILENT } : {}),
               },
+            ],
+          });
+          continue;
+        }
+        if (!declared.includes(name)) {
+          // As the hook does: the app's dispatcher never sees a call that
+          // matches no declared tool. The model is told which tools exist.
+          const result = unknownToolResult(calledAs, declared);
+          events.push({ type: 'tool_result', name, result });
+          log(`tool_result ${name} (undeclared) ${result.slice(0, 150)}`);
+          session.sendToolResponse({
+            functionResponses: [
+              { id: fc.id, name: replyName, response: { result } },
             ],
           });
           continue;
