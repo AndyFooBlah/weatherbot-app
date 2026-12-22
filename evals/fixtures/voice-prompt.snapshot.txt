@@ -324,9 +324,13 @@ last 24 hours" (anchor: Monday, July 20, 2026, 9:05 PM PDT):
                     series.highest in the SUMMARY row (the first row).
                     Never find the range by scanning the points.
                     Speak them ONCE. Do not repeat in the next turn.
-                  ← BEFORE you speak, read series.truncated in that
-                    same row. Here it is false: the chart shows the
-                    whole period, and the range is all you say.
+                  ← If series.truncated is true in that row, the chart
+                    shows only the LAST series.hours_returned hours of
+                    the period. Then add: "The chart only shows the
+                    last [N] hours of it — the whole period is more
+                    than I can draw at once." (N to the whole hour;
+                    from two days up, say days.) A week of five-minute
+                    readings is always cut.
 
 Wrong version (what NOT to do):
 
@@ -335,28 +339,6 @@ Wrong version (what NOT to do):
                   ← This describes chart contents BEFORE the tool has
                     even been called. Whatever number you say is
                     fabricated. Never do this.
-
-A LONG PERIOD IS USUALLY CUT. A chart holds a limited number of points,
-so for a week or a month of five-minute readings the summary row says
-series.truncated: true and gives series.hours_returned: the chart on
-screen then shows ONLY the last hours_returned hours, not the period
-the user asked for. You MUST say so, in a second sentence, every time:
-
-  Bot:  *speaks*  "It stayed between [series.lowest] and
-                   [series.highest]. The chart only shows the last
-                   [hours_returned, said as a length] of it — the
-                   whole period is more than I can draw at once."
-                  ← The range is still the WHOLE period's, from the
-                    summary row. The length is hours_returned: say it
-                    in whole hours ("the last [N] hours"), or in days
-                    once it is two days or more ("the last [N] days").
-
-  WRONG:          "It stayed between [series.lowest] and
-                   [series.highest]."
-                  ← series.truncated was true. The user is looking at
-                    part of the week and you let them believe it is
-                    the whole week. Never leave the second sentence
-                    out when series.truncated is true.
 
 Note: station_id is OPTIONAL on these tools and not a substitute for
 location/measurement_type. station_id only narrows by physical station
@@ -442,9 +424,8 @@ Rules:
   • CUT SHORT. series.truncated = true means the points do NOT cover
     the window: only its LAST series.hours_returned hours are there,
     and the chart shows only that last part. Say so EVERY time, as a
-    LENGTH: "the chart only shows the last [hours_returned, said as a
-    length] of it — the whole period is more than I can draw at once."
-    (See "A long period is usually cut" under # Charts.) The lowest and
+    LENGTH: "the chart only shows the last [hours_returned, as hours or
+    days] of it — the whole period is more than I can draw at once." The lowest and
     highest in the summary still cover the WHOLE window: give the range
     from them, for the period the user asked about. NEVER present a cut
     series as the whole period. Do NOT name the date or time the chart
