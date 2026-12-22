@@ -87,18 +87,19 @@ describe('thinking', () => {
     expect(WEATHERBOT_LIVE_SESSION_OPTIONS.thinkingLevel).toBe('auto');
   });
 
-  it("'auto' gives the same connect config as the hand-set 'none' it replaced", () => {
+  it("'auto' sends the model's fastest level, MINIMAL, which is also the server default", () => {
     const params = weatherbotLiveConnectParams({ systemInstruction: instruction, tools: declarations });
     const auto = buildLiveConnectConfig(params);
-    const none = buildLiveConnectConfig({ ...params, thinkingLevel: 'none' });
-    expect(auto).toEqual(none);
-    expect(auto).not.toHaveProperty('thinkingConfig');
-    expect(resolveThinkingConfig(WEATHERBOT_LIVE_MODEL, 'auto')).toBeUndefined();
+    expect(auto.thinkingConfig).toEqual({ thinkingLevel: 'MINIMAL' });
+    expect(resolveThinkingConfig(WEATHERBOT_LIVE_MODEL, 'auto')).toEqual({ thinkingLevel: 'MINIMAL' });
+    expect(getLiveModelInfo(WEATHERBOT_LIVE_MODEL)?.thinking.autoLevel).toBe('MINIMAL');
+    // The explicit level gives the same config: 'auto' changes nothing the model would not default to.
+    expect(buildLiveConnectConfig({ ...params, thinkingLevel: 'MINIMAL' })).toEqual(auto);
   });
 
   it('an explicit level the model rejects fails before connecting, not as a closed socket', () => {
     const info = getLiveModelInfo(WEATHERBOT_LIVE_MODEL);
-    // Only meaningful while the model rejects thinkingConfig (true today).
+    // Only meaningful while the model rejects thinkingConfig (not true of the current model).
     if (info?.thinking.support !== 'rejected') return;
     const params = weatherbotLiveConnectParams({ systemInstruction: instruction, tools: declarations });
     expect(() => buildLiveConnectConfig({ ...params, thinkingLevel: 'MINIMAL' as never })).toThrow(

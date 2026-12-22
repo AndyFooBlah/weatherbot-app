@@ -160,8 +160,8 @@ describe('useWeatherbotSession → VoiceCommon useSession', () => {
     expect(config.responseModalities).toEqual([Modality.AUDIO]);
     expect(config.inputAudioTranscription).toEqual({});
     expect(config.outputAudioTranscription).toEqual({});
-    // The current model rejects any thinkingConfig (close 1007 at setup).
-    expect(config).not.toHaveProperty('thinkingConfig');
+    // 'auto' thinking on the current model resolves to MINIMAL, the server default.
+    expect(config.thinkingConfig).toEqual({ thinkingLevel: 'MINIMAL' });
     expect(config.speechConfig).toEqual({
       voiceConfig: { prebuiltVoiceConfig: { voiceName: 'Aoede' } },
     });

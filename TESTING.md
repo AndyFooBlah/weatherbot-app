@@ -115,7 +115,7 @@ Aoede voice, and server VAD with default settings.
 | | tool declarations | All 12 declarations are accepted and a first turn runs with them. |
 | | text turn | The app's real opening cue (`AUTO_GREET_TEXT`) yields a spoken greeting, an output transcription and `turnComplete`. |
 | | audio turn | A spoken question under server VAD with default settings is transcribed and answered. |
-| | tool round trip | "What is the current garage temperature?" makes the model call `latest_observation`; the test answers with what the app's real dispatcher returns for a stub Toolbox row (synthetic 71 °F); the bot then says the number. |
+| | tool round trip | "What is the current garage temperature?" makes the model call `latest_observation`; the test answers with what the app's real dispatcher returns for a stub Toolbox row (synthetic 71 °F); the bot then says the number. Implemented in this repository, not with the kit's check: `gemini-live-1` runs tools asynchronously and is still speaking its bridging phrase when the result goes back, so the test follows the output across generations until the number is spoken or the session falls quiet. |
 | | barge-in | Speaking over the bot produces an `interrupted` event. |
 | | session resumption | A handle is issued, the session reconnects with it and the bot recalls a code word from before. |
 | | context compression | `contextWindowCompression` is accepted and a turn runs. |
@@ -145,17 +145,17 @@ Measured from a laptop in California against the public API, clean synthetic
 speech. These are observations to compare against, not guarantees; the network
 between the test machine and the API is part of every number.
 
-| Measure (ms) | Run 1 (VoiceCommon 0.16.0) | Run 2 (0.16.0) | Run 3 (0.16.1) |
-|---|---|---|---|
-| **Latency check: end of speech to first bot audio**, median of 3 (min to max) | **1034** (1000 to 1131) | **1110** (1008 to 1117) | **1010** (1007 to 1115) |
-| Audio-turn check: end of speech to first bot audio, one turn | 1137 | 1660 | 1321 |
-| Opening cue sent to first audio of the greeting | 583 | 528 | 670 |
-| Tool question (text) to the `latest_observation` call | 868 | 902 | 1044 |
-| Tool call to the next bot audio after the tool result (the result is returned at once) | 2687 | 2319 | 2651 |
-| Barge-in: user starts speaking to `interrupted` | 211 | 223 | 234 |
-| Connect to `setupComplete` | 254 | 268 | 268 |
+| Measure (ms) | Run 1 (VoiceCommon 0.16.0) | Run 2 (0.16.0) | Run 3 (0.16.1) | Run 4 (0.17.0, `gemini-live-1`) |
+|---|---|---|---|---|
+| **Latency check: end of speech to first bot audio**, median of 3 (min to max) | **1034** (1000 to 1131) | **1110** (1008 to 1117) | **1010** (1007 to 1115) | **915** (901 to 928) |
+| Audio-turn check: end of speech to first bot audio, one turn | 1137 | 1660 | 1321 | 892 |
+| Opening cue sent to first audio of the greeting | 583 | 528 | 670 | 515 |
+| Tool question (text) to the `latest_observation` call | 868 | 902 | 1044 | 765 |
+| Tool call to the next bot audio after the tool result (the result is returned at once) | 2687 | 2319 | 2651 | 1974 (tool result to the spoken reading) |
+| Barge-in: user starts speaking to `interrupted` | 211 | 223 | 234 | 300 |
+| Connect to `setupComplete` | 254 | 268 | 268 | 343 |
 
-All three runs on 2026-11-15: `gemini-3.8-live`, server VAD with default
+Runs 1 to 3 on 2026-11-15 on the previous 3.8 Live model, server VAD with default
 settings, every test passed with no warnings and no retries (15 of 15 in runs
 1 and 2; 16 of 16 in run 3, which added the goodbye check). The spoken turn
 is the kit's fixture "What is the capital of France?", which weatherbot
@@ -165,13 +165,26 @@ bot speaks a short bridging phrase ("Let me check…") while the tool runs, so
 the user hears something within about a second even when the answer itself
 follows two to three seconds after the call.
 
+Run 4 on 2026-12-21: `gemini-live-1` with thinking at MINIMAL (`'auto'`),
+server VAD with default settings, 15 of 15 passed with no retries and one
+expected warning (`model-listed`: `models.list` does not enumerate the model,
+although it connects). Turn-taking is about 100 ms faster than on 3.8. The
+tool round trip is measured differently from runs 1 to 3: the model speaks its
+bridging phrase before the call is answered and states the reading about two
+seconds after the result goes back. In the first run of that day the kit's own
+round-trip check failed twice for that reason, which is why the check now lives
+in this repository. VoiceCommon notes that `gemini-live-1` once completed a turn
+with no audio (about 1 in 13 spoken questions in its own suite); the vitest
+retry covers that here.
+
 ### What a run costs
 
 One run opens about 20 short sessions and takes under two minutes. The
 cost is mostly text input: the system instruction and the tool declarations
 are roughly 8,500 tokens and are billed on every turn. At the
 `gemini-3.8-live` prices checked on 2026-11-15 ($0.75 per million text input
-tokens, $3 and $12 per million audio input and output tokens) a run is an
+tokens, $3 and $12 per million audio input and output tokens; VoiceCommon's
+registry records `gemini-live-1` at the same price) a run is an
 estimated **$0.20 to $0.40**. This is an estimate from token counts, not a
 figure read from a bill.
 
@@ -212,7 +225,9 @@ full instruction and tool list on every turn, plus the judge calls).
 |---|---|---|---|---|
 | 2026-11-15 | `main` at `1cf366e`: VoiceCommon 0.15.0, driver with its old hand-built connect config | 1 of 1 | **27 of 34** | C02, C03, C09, C11, C20, C25, C26 |
 | 2026-11-15 | weatherbot-app#58: VoiceCommon 0.16.0, driver on the production connect config | 1 of 1 | **29 of 34** | C03, C09, C20, C25, C26 |
-| 2026-11-15 | VoiceCommon 0.16.1 (what is deployed), same driver config | 1 of 1 | **28 of 34** | C02, C03, C09, C20, C25, C26 |
+| 2026-11-15 | VoiceCommon 0.16.1, same driver config | 1 of 1 | **28 of 34** | C02, C03, C09, C20, C25, C26 |
+| 2026-12-20 | `efafa5c`, the previous 3.8 Live model, freshly seeded snapshot | not run | **39 of 39** | none |
+| 2026-12-21 | weatherbot-app#88: VoiceCommon 0.17.0, `gemini-live-1` (what is deployed), same snapshot 24.7 h old | not run | **38 of 39** | C20 (checker, #89) |
 
 All three runs used the same eval snapshot, 2,736 hours (114 days) old, the
 same model and the same prompt. No case that passed on `main` fails on either
@@ -232,6 +247,20 @@ absolute numbers.
 One thing to watch: in the third run the bot's answer to C20 contained the
 same sentence twice in a row. It happened once in 34 conversations and in
 neither earlier run.
+
+The `gemini-live-1` run on 2026-12-21 is not an exact comparison with the run
+the day before. The snapshot was the same, but it had aged from about 6 to
+24.7 hours, so the "now" and "today" cases took no-data paths (all of them
+passed), and the calendar week rolled over. "Last week" for C20 went from one
+logged event to six, and C20's token check rejected two answers that named
+all six ("refilling" for "refilled"; a note whose token is "tippingbucket").
+That is a checker defect (#89), not an agent one. One C06 tool call hit a 504
+from the eval Toolbox and the case still passed. Whole-conversation times rose
+(median 11.4 s to 14.0 s) because the answer to an asynchronous tool call
+arrives as a further generation and the driver waits 3 s past the last
+activity; the live suite's first-audio latency fell. Once in about 40
+conversations (C20, first try) the spoken answer contained what looked like
+planning text ("filter through them to convey the core events"); watch for it.
 
 ---
 
@@ -269,9 +298,11 @@ neither earlier run.
 ## Changing the Live model
 
 A model swap is never just the string. The Live models disagree about
-`thinkingConfig` (one rejects it, one requires it) and about tool execution,
-and a mismatch closes the WebSocket during setup with code 1007, which reads
-like a connection fault.
+`thinkingConfig` (the 3.8 model rejected it, its extended-thinking sibling
+required it, and Gemini Live 1 accepts MINIMAL to HIGH but not XHIGH), about
+the API version they are served on (Gemini Live 1 returns 404 on `v1`) and
+about tool execution, and a mismatch closes the WebSocket during setup with
+code 1007, which reads like a connection fault.
 
 1. Check the provider's [models](https://ai.google.dev/gemini-api/docs/models)
    and [deprecations](https://ai.google.dev/gemini-api/docs/deprecations)

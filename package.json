@@ -20,7 +20,7 @@
     "eval:corpus": "vitest run evals/corpus.test.ts"
   },
   "dependencies": {
-    "@andyfooblah/voice-common": "^0.16.2",
+    "@andyfooblah/voice-common": "^0.17.0",
     "@google/genai": "^3.10.0",
     "firebase": "^13.5.1",
     "nl2time": "^0.5.0",

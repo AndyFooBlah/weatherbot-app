@@ -62,6 +62,15 @@ describeLive('live: weatherbot production config', () => {
   });
 
   it("tool round trip: latest_observation, answered through the app's dispatcher from a stub Toolbox", async () => {
+    // Implemented here rather than with the kit's `tool-round-trip` check.
+    // That check takes the reply to be the text up to the first turnComplete
+    // after the tool response. The current Live model runs tools
+    // asynchronously and keeps speaking its bridging phrase ("Let me check
+    // that for you.") while the call is answered, so the kit's window holds
+    // only the tail of the bridge and the answer arrives as a later
+    // generation. This version waits across generations, as the app's session
+    // does, until the reading is spoken or the session falls quiet.
+    //
     // The canned result is what the production dispatcher hands back to the
     // model for the stub Toolbox's row, so result shaping is in the loop.
     const canned = await createStubDispatcher()('latest_observation', {
@@ -69,22 +78,98 @@ describeLive('live: weatherbot production config', () => {
       measurement_type: 'temperature',
     });
     expect(canned).toContain(`"value":${STUB_GARAGE_TEMPERATURE_F}`);
-    const result = await runCheck(
-      profile,
-      'tool-round-trip',
-      {
-        toolProbe: {
-          prompt: 'What is the current garage temperature?',
-          expectTool: 'latest_observation',
-          result: canned,
+
+    const startedAt = Date.now();
+    const { model, config } = targetFor(profile);
+    const session = await LiveTestSession.connect({ apiKey: LIVE_API_KEY, model, config });
+    try {
+      const since = session.mark();
+      const sentAt = session.now();
+      session.sendText('What is the current garage temperature?');
+
+      // 1. Wait for the latest_observation call; answer any other call "ok".
+      const others: string[] = [];
+      let cursor = since;
+      let callAt: number | undefined;
+      let call: { id: string; name: string } | undefined;
+      const callDeadline = Date.now() + 30_000;
+      while (!call && Date.now() < callDeadline) {
+        const event = await session
+          .waitForType('toolCall', callDeadline - Date.now(), { since: cursor })
+          .catch(() => undefined);
+        if (!event) break;
+        cursor = session.trace.indexOf(event) + 1;
+        for (const c of event.calls) {
+          if (c.name === 'latest_observation' && !call) {
+            call = c;
+            callAt = event.t;
+          } else {
+            others.push(c.name);
+            session.respondToTool(c, 'ok');
+          }
+        }
+      }
+      if (!call || callAt === undefined) {
+        const outcome = {
+          status: 'fail' as const,
+          detail:
+            `the model never called latest_observation (other calls: ${others.join(', ') || 'none'}); ` +
+            `it said "${session.outputText(since).trim().slice(0, 60)}"`,
+        };
+        recordCustom(label, 'tool-round-trip', startedAt, outcome);
+        expect(outcome.status, outcome.detail).toBe('pass');
+        return;
+      }
+      const spokeBeforeToolResponse = session.audioBytes(since) > 0;
+
+      // 2. Answer it, then follow the output across generations until the
+      //    reading is spoken, or a turn has completed and nothing more arrives.
+      const responseMark = session.mark();
+      const respondedAt = session.now();
+      session.respondToTool(call, canned);
+      const QUIET_MS = 4_000;
+      const answerDeadline = Date.now() + 30_000;
+      let answeredAt: number | undefined;
+      cursor = responseMark;
+      while (Date.now() < answerDeadline) {
+        if (mentionsStubTemperature(session.outputText(responseMark))) {
+          answeredAt = session.now();
+          break;
+        }
+        const event = await session
+          .waitFor(() => true, Math.min(QUIET_MS, answerDeadline - Date.now()), { since: cursor })
+          .catch(() => undefined);
+        if (!event) {
+          if (session.events('turnComplete', responseMark).length > 0) break; // settled without the answer
+          continue;
+        }
+        cursor = session.trace.indexOf(event) + 1;
+      }
+      // Let the answer finish arriving before reading it back.
+      if (answeredAt !== undefined) {
+        await session.waitForType('turnComplete', 10_000, { since: cursor }).catch(() => undefined);
+      }
+      const reply = session.outputText(responseMark).trim();
+      const ok = answeredAt !== undefined;
+      const outcome = {
+        status: ok ? ('pass' as const) : ('fail' as const),
+        detail: ok
+          ? `'latest_observation' called, answered, and the reading spoken: "${reply.slice(0, 60)}"`
+          : `the spoken reply should state the stub reading (${STUB_GARAGE_TEMPERATURE_F}); got "${reply.slice(0, 80)}"`,
+        metrics: {
+          toolCallMs: Math.round(callAt - sentAt),
+          toolResponseToAnswerMs: ok ? Math.round(answeredAt! - respondedAt) : -1,
+          turnCompletesAfterResponse: session.events('turnComplete', responseMark).length,
+          spokeBeforeToolResponse,
+          otherToolsCalled: others.join(','),
+          reply: reply.slice(0, 60),
         },
-      },
-      label,
-    );
-    expect(
-      mentionsStubTemperature(String(result.metrics.reply)),
-      `the spoken reply should state the stub reading (${STUB_GARAGE_TEMPERATURE_F}); got "${result.metrics.reply}"`,
-    ).toBe(true);
+      };
+      recordCustom(label, 'tool-round-trip', startedAt, outcome);
+      expect(outcome.status, outcome.detail).toBe('pass');
+    } finally {
+      await session.close();
+    }
   });
 
   it('barge-in interrupts the bot', async () => {
