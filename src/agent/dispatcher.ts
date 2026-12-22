@@ -12,6 +12,7 @@
 // exercise the identical code path.
 
 import { describeTimeTool, resolveTimeTool } from './nl2timeTools';
+import { resolveToolName } from './toolNames';
 import type { ToolTransport } from './types';
 
 /** Argument keys that are UI-only (added by toolDeclarations onto chartable
@@ -66,9 +67,15 @@ export function createDispatcher(
   opts: DispatcherOptions,
 ): (name: string, args: Record<string, unknown>) => Promise<string> {
   return async function dispatch(
-    name: string,
+    calledAs: string,
     args: Record<string, unknown>,
   ): Promise<string> {
+    // The Live model sometimes writes a declared tool under a prefix
+    // ("thinker:resolve_time"). Run the tool it means (issue 91).
+    const name = resolveToolName(calledAs, opts.getKnownToolNames());
+    if (name !== calledAs) {
+      console.warn(`[dispatcher] tool called as "${calledAs}"; running "${name}"`);
+    }
     // Client-side nl2time tools: pure deterministic datetime work — no
     // toolbox, no DB round-trip. Answer locally and return.
     if (name === 'resolve_time') {
