@@ -64,6 +64,7 @@ import {
 } from '../src/agent/instructionBuilder';
 import { weatherbotLiveConnectParams } from '../src/agent/liveConfig';
 import { buildDeclarations } from '../src/agent/toolDeclarations';
+import { resolveToolName, wireSafeToolName } from '../src/agent/toolNames';
 import { WEATHERBOT_LIVE_MODEL } from '../src/agent/liveModel';
 import type { ToolTransport } from '../src/agent/types';
 
@@ -195,7 +196,16 @@ export async function runConversation(
     }
     if (msg.toolCall?.functionCalls?.length) {
       for (const fc of msg.toolCall.functionCalls) {
-        const name = fc.name ?? '(unnamed)';
+        // The model's name for the call is not always the declared one
+        // ("thinker:resolve_time"). The trace and the dispatch use the
+        // declared tool; every reply goes out under `replyName`, because a
+        // function response under a malformed name closes the session with
+        // 1007 (issue 91). The hook in VoiceCommon is the production
+        // counterpart of this loop.
+        const calledAs = fc.name ?? '(unnamed)';
+        const name = resolveToolName(calledAs, [...toolNames, END_SESSION_TOOL_NAME]);
+        const replyName = wireSafeToolName(name);
+        if (name !== calledAs) log(`tool called as ${calledAs}; treating it as ${name}`);
         const args = (fc.args ?? {}) as Record<string, unknown>;
         events.push({ type: 'tool_call', name, args });
         toolCalls.push({ name, args });
@@ -215,7 +225,7 @@ export async function runConversation(
             functionResponses: [
               {
                 id: fc.id,
-                name,
+                name: replyName,
                 response: { result: 'ok' },
                 ...(silent ? { scheduling: FunctionResponseScheduling.SILENT } : {}),
               },
@@ -232,7 +242,7 @@ export async function runConversation(
             log(`tool_result ${name} ${result.slice(0, 150)}`);
             session.sendToolResponse({
               functionResponses: [
-                { id: fc.id, name, response: { result } },
+                { id: fc.id, name: replyName, response: { result } },
               ],
             });
           } catch (err) {
@@ -240,7 +250,7 @@ export async function runConversation(
             events.push({ type: 'tool_result', name, result: `ERROR: ${emsg}` });
             session.sendToolResponse({
               functionResponses: [
-                { id: fc.id, name, response: { result: `ERROR: ${emsg}` } },
+                { id: fc.id, name: replyName, response: { result: `ERROR: ${emsg}` } },
               ],
             });
           } finally {

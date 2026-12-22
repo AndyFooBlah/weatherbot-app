@@ -193,6 +193,58 @@ describe('eval driver', () => {
     expect(result.answers).toEqual(["It's seventy-one degrees in the garage."]);
   });
 
+  it('runs the declared tool when the model prefixes its name, and never replies under a malformed name (issue 91)', async () => {
+    const session = scriptSession({
+      onUserTurn: (_text, emit) => {
+        emit(toolCall('call_1', 'thinker:latest_observation', { location: 'Garage' }));
+        emit(turnComplete());
+      },
+      onToolResponse: (_response, emit) => {
+        emit(say('It is seventy-one degrees.'));
+        emit(turnComplete());
+      },
+    });
+    const { transport, callTool } = stubTransport({ latest_observation: '[{"value":71}]' });
+    const result = await runConversation(['How warm is the garage?'], { ...FAST, transport });
+
+    // The tool the model meant ran, under its declared name.
+    expect(callTool).toHaveBeenCalledWith('latest_observation', { location: 'Garage' });
+    expect(result.toolCalls.map((c) => c.name)).toEqual(['latest_observation']);
+    // The reply keeps the call id and carries a name the Live API accepts.
+    // Echoing "thinker:latest_observation" closes the session with 1007.
+    expect(session.sendToolResponse).toHaveBeenCalledWith({
+      functionResponses: [
+        { id: 'call_1', name: 'latest_observation', response: { result: '[{"value":71}]' } },
+      ],
+    });
+    expect(result.answers).toEqual(['It is seventy-one degrees.']);
+  });
+
+  it('answers a tool that does not exist under a well-formed name, so the session survives', async () => {
+    const session = scriptSession({
+      onUserTurn: (_text, emit) => {
+        emit(toolCall('call_1', 'thinker:lookup_sensor', {}));
+        emit(turnComplete());
+      },
+      onToolResponse: (_response, emit) => {
+        emit(say('Let me try that another way.'));
+        emit(turnComplete());
+      },
+    });
+    const { transport } = stubTransport();
+    transport.callTool = vi.fn(async () => {
+      throw new Error('toolbox tools/call error: invalid tool name: tool with name "thinker:lookup_sensor" does not exist');
+    });
+    await runConversation(['Find the sensor'], { ...FAST, transport });
+
+    const reply = session.sendToolResponse.mock.calls[0][0] as {
+      functionResponses: Array<{ id: string; name: string; response: { result: string } }>;
+    };
+    expect(reply.functionResponses[0].id).toBe('call_1');
+    expect(reply.functionResponses[0].name).toBe('thinker_lookup_sensor');
+    expect(reply.functionResponses[0].response.result).toContain('does not exist');
+  });
+
   it('difference 4: acknowledges endSession like the hook, records it, and keeps the conversation going', async () => {
     const session = scriptSession({
       onUserTurn: (text, emit) => {
