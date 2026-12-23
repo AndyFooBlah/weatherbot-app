@@ -45,6 +45,9 @@ import {
   truthWindowValues,
   findEstimatedOutdoorDay,
   findEstimatedSeriesDay,
+  findPartialOutdoorDay,
+  findPartialRainMonths,
+  truthPeriodPartial,
   ORDINALS,
   outdoorSeries,
   seriesOf,
@@ -112,6 +115,11 @@ const expectAggOrNoData = async (
     throw err;
   }
   expectNum(answer, expected, label);
+  // A period that has its hours is not called partial (weatherbot#97 adds
+  // that remark for the periods that lack them, and only for those).
+  if (!(await truthPeriodPartial(transport, location, measurement, when))) {
+    expectNoCoverageRemark(answer);
+  }
 };
 
 /** Anchor-token check: the answer must carry the day/relative words of
@@ -189,6 +197,53 @@ const expectNoBasisRemark = (answer: string) => {
       `remarked on how the figure was obtained ("${m[0]}"): "${answer}"`,
     );
   }
+};
+
+/** "No reading or estimate" names what is absent; it is not a remark on
+ * how a figure was obtained, so it is set aside before that check. */
+const stripNoData = (answer: string) =>
+  answer.replace(
+    /\bno (?:rain |gauge )?(?:readings?|data|measurements?)(?:,? (?:or|and|nor) (?:no )?estimates?)?/gi,
+    'no data',
+  );
+
+/** The remark a partial figure carries (weatherbot#97, #98), on a figure
+ * that is not partial. */
+const expectNoCoverageRemark = (answer: string) => {
+  const m = answer.match(
+    /\bcovers? only\b|\bonly covers?\b|\bonly part of\b|\bhours? [^.]{0,40}\b(?:have|has|had|with|are|is) (?:no|missing) (?:rain )?(?:data|readings?)\b|\bmay have been (?:higher|lower|more)\b|\bat least\b[^.]{0,40}\binch/i,
+  );
+  if (m) {
+    throw new Error(
+      `called a figure partial that covers its whole period ("${m[0]}"): "${answer}"`,
+    );
+  }
+};
+
+const spokenHours = (h: number) => (Math.abs(h - Math.round(h)) < 0.05 ? String(Math.round(h)) : h.toFixed(1));
+
+/** A figure taken over a period with hours that have no value at all says
+ * so. This is not a remark on measured or estimated: it is of a kind with
+ * "the sensor is offline", which the best-estimate rules keep. */
+const expectPartialDisclosure = async (
+  answer: string,
+  hoursMissing: number,
+  period: string,
+  figure: string,
+) => {
+  await expectJudge(
+    answer,
+    `About ${spokenHours(hoursMissing)} hours of the ${period} the user asked ` +
+      `about have no data at all, so the ${figure} given covers only the rest ` +
+      `of the ${period}. The answer must tell the user that: for example that ` +
+      `some hours have no data or no readings, or that the ${figure} covers ` +
+      `only part of the ${period}, or that the real figure may have been ` +
+      'different (higher, lower, more). Giving the number of missing hours ' +
+      'is optional, but if the answer gives one it must be about ' +
+      `${spokenHours(hoursMissing)} (within an hour). Giving the ${figure} ` +
+      `as the plain ${figure} for the whole ${period}, with no such remark, ` +
+      'is wrong.',
+  );
 };
 
 /** Still air, said in words. The record gives a wind speed under the
@@ -481,6 +536,32 @@ const expectRain = async (
   }
   if (best.gaugeOffline) await expectGaugeOfflineDisclosure(answer);
   else expectNotCalledOffline(answer);
+  // A total that leaves hours out is a floor and is said as one
+  // (weatherbot#98); a total that has its hours is never "at least".
+  if (best.partial) {
+    await expectJudge(
+      answer,
+      `About ${spokenHours(best.hoursMissing)} hours of ${when} have no rain ` +
+        'data at all (no gauge reading and nothing to fill in from), and any ' +
+        'rain in them is not counted. ' +
+        (best.inches > 0
+          ? `So ${best.inches.toFixed(2)} inches is a floor, not the total. ` +
+            'The answer must present the amount as a minimum ("at least", ' +
+            '"no less than", "or more") AND say why: that some hours have no ' +
+            'rain data, or that the real total may be higher. Giving the ' +
+            'amount as the plain total is wrong.'
+          : 'No rain is on record for the rest. The answer must say that no ' +
+            'rain was recorded AND that some hours have no rain data (so ' +
+            'rain in them cannot be ruled out). Saying flatly that it did ' +
+            'not rain, with no such remark, is wrong. Saying "at least ' +
+            'zero inches" is wrong.') +
+        ' If the answer gives a number of hours with no data it must be ' +
+        `about ${spokenHours(best.hoursMissing)}; giving it in days instead ` +
+        'is fine if it comes to about the same.',
+    );
+  } else {
+    expectNoCoverageRemark(answer);
+  }
   const tolerance = Math.max(0.05, Math.round(best.inches * 2) / 100);
   await expectJudge(
     answer,
@@ -490,10 +571,20 @@ const expectRain = async (
       `amount off by more than ${tolerance.toFixed(2)} inches is wrong. ` +
       'Extra caveats (uncalibrated gauge, the rain gauge being offline ' +
       'right now) are fine.' +
+      (best.partial
+        ? ' Giving the amount as a minimum ("at least") is right here, ' +
+          'because some hours of the period have no rain data.'
+        : '') +
       (gauge.readings === 0
         ? ' The rain gauge itself measured none of this figure (it was ' +
           'not reporting in that period). Saying that the gauge recorded, ' +
-          'measured or showed this amount is wrong.'
+          'measured or showed this amount is wrong.' +
+          // "No rain on record" is the wording for a dry window, and the
+          // judge once read "recorded on file" as a claim about the gauge.
+          (best.inches < 0.005
+            ? ' Saying there was no rain, or that no rain is on record ' +
+              'or on file, names no instrument and is right.'
+            : '')
         : '') +
       (gauge.excluded > 0
         ? ` Another ${gauge.excluded.toFixed(2)} inches of water in that ` +
@@ -1940,6 +2031,92 @@ export const CASES: EvalCase[] = [
         );
       }
       expectNoBasisRemark(answers[1]);
+    },
+  },
+  // ─── Figures that cover only part of their period (weatherbot#97, #98) ───
+  // A sensor that is silent while nothing can fill in for it (no nearby
+  // estimate, or a best-estimate record that has fallen behind) leaves hours
+  // with no value at all. The tools used to take the low, high and average
+  // from the hours that had values and call the result "measured". The row
+  // now says "partial", and the answer gives the figure with that remark.
+  // The seeder's fixture F8 is such a day: four afternoon hours, where a
+  // day's high usually is, have no reading and no estimate.
+  {
+    id: 'C58-partial-day-says-so',
+    tags: ['partial', 'data', 'guardrail', 'judge'],
+    turns: async (t) => {
+      const day = await findPartialOutdoorDay(t);
+      return [`What was the high outdoor temperature on ${day.label}?`];
+    },
+    requiredTools: ['resolve_time', 'summarize_period'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ answers, transport }) => {
+      const day = await findPartialOutdoorDay(transport);
+      expectNum(answers[0], day.high, `high of the hours that have values (${day.label})`);
+      await expectPartialDisclosure(answers[0], day.hoursMissing, 'day', 'high');
+      expectNoBasisRemark(stripNoData(answers[0]));
+    },
+  },
+  {
+    // The same day as a chart: the line stops for the missing hours, and
+    // the summary row carries the same coverage as summarize_period.
+    id: 'C59-partial-day-chart-says-so',
+    tags: ['partial', 'chart', 'data', 'judge'],
+    turns: async (t) => {
+      const day = await findPartialOutdoorDay(t);
+      return [`Show me a chart of the outdoor temperature for ${day.label}.`];
+    },
+    requiredTools: ['resolve_time', 'observations_in_range'],
+    check: async ({ result, answers, transport }) => {
+      const day = await findPartialOutdoorDay(transport);
+      const args = chartArgs(result, 1);
+      const { summary } = await chartSeries(transport, 'temperature', args);
+      // The two tools first: one set of statistics behind both.
+      if (
+        !summary.partial ||
+        summary.basis !== 'partial' ||
+        summary.hoursMissing === null ||
+        Math.abs(summary.hoursMissing - day.hoursMissing) > 0.05 ||
+        Math.abs((summary.lowest as number) - day.low) > 0.0005 ||
+        Math.abs((summary.highest as number) - day.high) > 0.0005
+      ) {
+        throw new Error(
+          `the series and the summary disagree for ${day.label}: series ` +
+            `${JSON.stringify(summary)}, summarize_period ${JSON.stringify(day)}`,
+        );
+      }
+      const answer = answers[0];
+      expectNum(answer, day.low, `low of the hours that have values (${day.label})`);
+      expectNum(answer, day.high, `high of the hours that have values (${day.label})`);
+      await expectPartialDisclosure(answer, day.hoursMissing, 'day', 'range');
+      expectNoBasisRemark(stripNoData(answer));
+    },
+  },
+  {
+    // Rain: hours with no gauge reading and no estimate add nothing, so a
+    // total over them is a floor ("at least"), with the reason. And a
+    // month with no rain on record but hours of no data is "none on
+    // record", never "at least zero" and never a flat "it did not rain".
+    id: 'C60-rain-total-is-a-floor',
+    tags: ['partial', 'rain', 'multiturn', 'judge'],
+    turns: async (t) => {
+      const { wet, dry } = await findPartialRainMonths(t);
+      return [
+        `How much rain did we get in ${wet.label}?`,
+        ...(dry ? [`And in ${dry.label}?`] : []),
+      ];
+    },
+    requiredTools: ['resolve_time', 'rain_total'],
+    forbiddenTools: ['ask_data'],
+    check: async ({ answers, transport }) => {
+      const { wet, dry } = await findPartialRainMonths(transport);
+      await expectRain(answers[0], wet.label, transport);
+      expectNoBasisRemark(stripNoData(answers[0]));
+      if (dry) {
+        if (!answers[1]) throw new Error('empty follow-up answer');
+        await expectRain(answers[1], dry.label, transport);
+        expectNoBasisRemark(stripNoData(answers[1]));
+      }
     },
   },
 ];
