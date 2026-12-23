@@ -235,24 +235,46 @@ ten once read as a pass every time. So the scoreboard keeps both attempts:
 ### What the evals cost
 
 Every attempt is a paid conversation with the Live API, and every judged
-case adds a small paid call. Measured on a bill (2026-12-22, about 400
-corpus conversations on `gemini-live-1`): **about $0.025 a conversation**,
-so a full corpus run is about $1.50. A conversation that draws a chart costs
-about twice that.
+case adds a small paid call. What a conversation costs depends on its shape:
+how many times the model answers, and how much the tools hand back. The
+rates below were fitted to a bill, hour by hour (2026-12-22, about 1,800
+conversations on `gemini-live-1`); they reproduced the six hours' total
+within 2% and each hour within 9%.
 
-Where it goes. Text input is about three quarters of the bill.
+- **Opening a session costs about $0.013.** The system instruction and the
+  tool declarations are about 15,000 tokens, and every new session reads
+  them once at the full price. Every eval conversation is a new session.
+- **Each further model step costs about $0.006.** A step is one answer from
+  the model, a tool call or a spoken reply, so a conversation has as many
+  steps as user turns plus tool calls. Every step reads the prompt again.
+  On `gemini-live-1` most of that read is cached at a twentieth of the
+  price, but what was added since the last step is not, and the reply is
+  paid for. The cache does not carry over to the next session.
+  `gemini-3.8-live` lists no cached price: there, every step pays for the
+  whole prompt again, and the same corpus costs several times as much.
+- **Tool results are input, read at the full price the first time**: about
+  $0.25 for a million characters. A day of five-minute readings for a chart
+  is about 90,000 characters, which is $0.02 before the model has said a
+  word about it. A result of a few hundred characters costs nothing to
+  speak of.
 
-- The system instruction and the tool declarations are about 15,000 tokens,
-  and every new session reads them once at the full price. Every eval
-  conversation is a new session, so that first read is close to half the
-  cost of a typical one.
-- Later reads in the same session are cached on `gemini-live-1` and billed
-  at a twentieth of the price, so a second or third turn adds little. The
-  cache does not carry over to the next session. `gemini-3.8-live` lists no
-  cached price: there, every turn pays for the whole prompt again, and the
-  same corpus costs several times as much.
-- Tool results are input too. A day of five-minute readings for a chart is
-  about 90,000 characters.
+| Conversation | Model steps | About |
+|---|---|---|
+| One question, two tool calls | 3 | $0.025 |
+| A corpus case, on average | 3 | $0.03 |
+| A question and one follow-up | 4 to 5 | $0.03 |
+| A question and two follow-ups | 6 | $0.04 |
+| A chart of a day | 3, with 90,000 characters of rows | $0.05 |
+| A chart of a day and a question about it | 4 to 5, with the rows read twice | $0.07 |
+
+A full corpus run is about $1.60. Ten repetitions of one chart case with a
+follow-up cost $0.70, close to half a corpus run. Text input is about three
+quarters of the bill and spoken output less than a tenth.
+
+An earlier figure here, $0.025 for every conversation, was measured on
+one-turn questions. It is right for those and too low for the follow-up and
+chart conversations that repeated batteries are made of: the morning the
+rates above come from averaged $0.035.
 
 A day of repeated ten-times batteries once ran the key into its project's
 monthly spending cap, which then refused every session, the app's included.
@@ -286,16 +308,20 @@ ledger and will not run past a budget (`evals/spend.ts`):
   machine's ledger may reach. It never overrides a budget file.
 
 Before a batch, work out what it will cost from the number of conversations
-and the average `npm run eval:spend` prints, and compare it with what is
-left. Spend repetitions where they buy information: ten times each on the
+and their kind (the table above), or from the average `npm run eval:spend`
+prints when the batch is a mix, and compare it with what is left. Spend repetitions where they buy information: ten times each on the
 cases under test and their neighbors, not on the whole corpus.
 
-Limits. The ledger's figures are a guide, not the bill: estimates from token
-counts and list prices, with a floor of the measured average for each
-conversation until the token estimate has been checked against a bill. To
-check it, lay a day of the ledger beside the same Pacific day of the billing
-export: `npm run eval:spend` prints today's tokens by the kinds the bill
-uses. The list prices sit beside the model id in `src/agent/liveModel.ts`
+Limits. The ledger's figures are a guide, not the bill. Each conversation is
+estimated two ways: from its token counts at list prices, and from its shape
+(steps and characters of tool results) at the rates fitted to the bill. The
+ledger counts the larger, because the token counts have not yet been checked
+against a bill and a usage report that went missing would make a
+conversation look free. A run prints both totals. To check them, lay a day
+of the ledger beside the same Pacific day of the billing export: `npm run
+eval:spend` prints today's tokens by the kinds the bill uses. The shape
+rates hold for the prompt and model of the day they were fitted; fit them
+again when either changes much. The list prices sit beside the model id in `src/agent/liveModel.ts`
 with the date they were read; read them again when the model changes. The
 provider's own spend page lags by about ten minutes. Sessions opened
 elsewhere with the same key (the app, the live suite, another machine) are
@@ -307,7 +333,7 @@ run prints how stale the snapshot is. Re-seed it from the backend repository
 (`weatherbot/infra/07-seed-eval-db.sh`) for full coverage. When comparing two
 runs, compare them on the same snapshot.
 
-A full corpus run costs about $1.50; see "What the evals cost" above.
+A full corpus run costs about $1.60; see "What the evals cost" above.
 
 ### Results on record
 

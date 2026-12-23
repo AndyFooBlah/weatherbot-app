@@ -170,6 +170,8 @@ export async function runConversation(
 
   const events: TraceEvent[] = [];
   const toolCalls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  // Characters of tool results sent to the model: input it is billed for.
+  let toolResultChars = 0;
 
   // Turn-settlement machinery: a turn is done when we've seen at least one
   // turnComplete, no tool responses are in flight, and the wire has been
@@ -269,6 +271,7 @@ export async function runConversation(
         (async () => {
           try {
             const result = await dispatch(name, args);
+            toolResultChars += result.length;
             events.push({ type: 'tool_result', name, result });
             log(`tool_result ${name} ${result.slice(0, 150)}`);
             session.sendToolResponse({
@@ -404,6 +407,7 @@ export async function runConversation(
       label: opts.label ?? process.env.EVAL_LABEL,
       turns: turns.length,
       toolCalls: toolCalls.length,
+      toolResultChars,
       ms: Date.now() - startedAt,
       ok: finished,
       tokens,

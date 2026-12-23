@@ -12,7 +12,9 @@ import { WEATHERBOT_LIVE_MODEL as LIVE } from '../src/agent/liveModel';
 import { JUDGE_MODEL } from './harness';
 import {
   BudgetError,
-  LIVE_FLOOR_USD,
+  BILL_MODEL,
+  LIVE_AVERAGE_USD,
+  billModelUsd,
   PRICES,
   PRICES_CHECKED_ON,
   RESERVE_USD,
@@ -116,16 +118,49 @@ describe('dollars', () => {
 
   it('a typical conversation comes to about what the bill showed', () => {
     // 23,000 uncached and 20,000 cached text tokens in, about 300 audio and
-    // 1,100 text tokens out: the averages behind LIVE_FLOOR_USD.
+    // 1,100 text tokens out: the averages of a one-turn conversation.
     const t = { ...emptyTokens(), textIn: 23_000, cachedTextIn: 20_000, audioOut: 300, textOut: 1_100 };
     expect(usdOfTokens(t, LIVE)).toBeGreaterThan(0.02);
     expect(usdOfTokens(t, LIVE)).toBeLessThan(0.03);
   });
 
-  it('never counts a conversation for less than the floor', () => {
-    expect(countedUsd('live', 0.001)).toBe(LIVE_FLOOR_USD);
-    expect(countedUsd('live', 0.2)).toBe(0.2);
+  it('never counts a conversation for less than the bill model gives for its shape', () => {
+    // One turn and two tool calls are three model steps: the session's
+    // opening and two more.
+    const usual = BILL_MODEL.openUsd + 2 * BILL_MODEL.stepUsd;
+    expect(billModelUsd({ turns: 1, toolCalls: 2 })).toBeCloseTo(usual, 9);
+    expect(countedUsd('live', 0.001, { turns: 1, toolCalls: 2 })).toBeCloseTo(usual, 9);
+    expect(countedUsd('live', 0.2, { turns: 1, toolCalls: 2 })).toBe(0.2);
     expect(countedUsd('judge', 0)).toBeGreaterThan(0);
+    // An entry that does not say its shape is counted as the usual one.
+    expect(billModelUsd()).toBeCloseTo(usual, 9);
+    expect(countedUsd('live', 0)).toBeCloseTo(usual, 9);
+  });
+
+  it('counts more for more steps and for rows of tool results', () => {
+    const oneTurn = billModelUsd({ turns: 1, toolCalls: 2 });
+    // A question and two follow-ups, a tool call in each: six steps.
+    const threeTurns = billModelUsd({ turns: 3, toolCalls: 3 });
+    expect(threeTurns - oneTurn).toBeCloseTo(3 * BILL_MODEL.stepUsd, 9);
+    // A day of five-minute readings for a chart is about 90,000 characters.
+    const chart = billModelUsd({ turns: 1, toolCalls: 2, toolResultChars: 90_000 });
+    expect(chart - oneTurn).toBeCloseTo(0.0225, 6);
+    // A session that opened and did nothing more still read the prompt.
+    expect(billModelUsd({ turns: 0, toolCalls: 0 })).toBe(BILL_MODEL.openUsd);
+  });
+
+  it('gives what the bill showed for the usual shapes', () => {
+    // A one-turn question: about two and a half cents.
+    expect(billModelUsd({ turns: 1, toolCalls: 2 })).toBeGreaterThan(0.023);
+    expect(billModelUsd({ turns: 1, toolCalls: 2 })).toBeLessThan(0.027);
+    // A question with two follow-ups: about four cents.
+    expect(billModelUsd({ turns: 3, toolCalls: 3 })).toBeGreaterThan(0.039);
+    expect(billModelUsd({ turns: 3, toolCalls: 3 })).toBeLessThan(0.045);
+    // A day chart and a follow-up question about it: more than the reserve
+    // the guard used to keep, less than the one it keeps now.
+    const chartFollowUp = billModelUsd({ turns: 2, toolCalls: 3, toolResultChars: 90_000 });
+    expect(chartFollowUp).toBeGreaterThan(0.055);
+    expect(chartFollowUp).toBeLessThan(RESERVE_USD.live);
   });
 });
 
@@ -164,7 +199,7 @@ describe('the ledger', () => {
   it('says so when there is no budget', () => {
     const s = summarize([], null, new Date('2026-12-22T21:00:00.000Z'));
     expect(s.budget).toBeNull();
-    expect(s.averageLiveUsd).toBe(LIVE_FLOOR_USD);
+    expect(s.averageLiveUsd).toBe(LIVE_AVERAGE_USD);
     expect(formatSummary(s)).toContain('none set');
   });
 });
@@ -184,7 +219,7 @@ describe('the budget', () => {
 
   it('refuses once one more conversation might cross the line', () => {
     const spent = [entry('2026-12-22T20:00:00.000Z', 1 - RESERVE_USD.live + 0.001)];
-    expect(() => assertRoom(spent, budget, 'live')).toThrow(/Eval budget reached: \$0\.94 spent of \$1\.00/);
+    expect(() => assertRoom(spent, budget, 'live')).toThrow(/Eval budget reached: \$0\.90 spent of \$1\.00/);
     // A judge call is small enough to still fit.
     expect(() => assertRoom(spent, budget, 'judge')).not.toThrow();
   });
@@ -207,9 +242,14 @@ describe('a run', () => {
       ...entry('2026-12-22T20:01:00.000Z', 0.001, 'judge'),
       tokens: { ...emptyTokens(), textIn: 200, textOut: 400, reports: 1 },
     };
-    const t = runTotals([live(23_000), live(16_000, false), judge]);
-    expect(t).toMatchObject({ conversations: 2, failed: 1, judgeCalls: 1 });
+    const chart: LedgerEntry = { ...live(23_000), turns: 2, toolCalls: 3, toolResultChars: 90_000, usdShape: 0.0583 };
+    const t = runTotals([chart, live(16_000, false), judge]);
+    expect(t).toMatchObject({ conversations: 2, failed: 1, judgeCalls: 1, steps: 5, toolResultChars: 90_000 });
     expect(t.usd).toBeCloseTo(0.061, 6);
+    // The two estimates of the conversations, side by side. An entry
+    // written before the ledger kept its shape is counted as the usual one.
+    expect(t.usdTokens).toBeCloseTo(0.06, 6);
+    expect(t.usdShape).toBeCloseTo(0.0583 + billModelUsd(), 6);
     expect(t.tokens).toEqual({
       textIn: 39_200,
       audioIn: 0,
@@ -223,6 +263,10 @@ describe('a run', () => {
     expect(text).toContain('this run: 2 conversations (1 failed), 1 judge call, estimated $0.06');
     expect(text).toContain('39,200 text in, 30,000 cached text in, 480 text out, 600 audio out, 0 audio in');
     expect(text).toContain(`list prices checked ${PRICES_CHECKED_ON}`);
+    expect(text).toContain(
+      `conversations two ways: $0.06 by tokens, $0.08 by shape (5 model steps, 90,000 characters of tool results; ` +
+        `fitted to the bill of ${BILL_MODEL.fittedOn})`,
+    );
   });
 
   it('carries the day its prices were checked', () => {
@@ -248,11 +292,12 @@ describe('a batch, before it starts', () => {
   });
 
   it('does not start when the whole batch would not fit', () => {
+    // With an empty ledger a conversation is costed at the bill's average.
     const e = estimateBatch(100, summarize([], budget, now));
-    expect(e.usd).toBeCloseTo(2.5, 6);
+    expect(e.usd).toBeCloseTo(100 * LIVE_AVERAGE_USD, 6);
     expect(e.fits).toBe(false);
     expect(() => assertBatchFits(e)).toThrow(BudgetError);
-    expect(() => assertBatchFits(e)).toThrow(/Not started: this run: 100 conversations planned, estimated \$2\.50/);
+    expect(() => assertBatchFits(e)).toThrow(/Not started: this run: 100 conversations planned, estimated \$3\.50/);
   });
 
   it('does not start without a budget, and says how to set one', () => {
@@ -298,12 +343,13 @@ describe('the ledger on disk', () => {
     writeBudget(dir, { approvedUsd: 0.2, since: '2026-12-22T19:00:00.000Z', note: 'test' });
     expect(() => spend.check('live')).not.toThrow();
 
-    const written = spend.record({ kind: 'live', model: LIVE, label: 'C01', ok: true, tokens });
-    expect(written).toMatchObject({ at: at.toISOString(), run: 'run-1', usdTokens: 0.075, usd: 0.075 });
+    const written = spend.record({ kind: 'live', model: LIVE, label: 'C01', ok: true, tokens, turns: 1, toolCalls: 2 });
+    // The larger of the two estimates is what counts.
+    expect(written).toMatchObject({ at: at.toISOString(), run: 'run-1', usdTokens: 0.075, usdShape: 0.0246, usd: 0.075 });
     expect(JSON.parse(readFileSync(join(dir, 'ledger.jsonl'), 'utf8').trim())).toEqual(written);
 
     spend.record({ kind: 'live', model: LIVE, ok: false, tokens });
-    // 0.15 spent of 0.20: one more conversation (up to 0.06) no longer fits.
+    // 0.15 spent of 0.20: one more conversation (up to 0.10) no longer fits.
     expect(() => spend.check('live')).toThrow(/Eval budget reached: \$0\.15 spent of \$0\.20/);
     expect(spend.summary().budget).toMatchObject({ approvedUsd: 0.2 });
   });

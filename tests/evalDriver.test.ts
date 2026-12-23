@@ -390,8 +390,12 @@ describe('eval driver', () => {
         label: 'C01-example',
         turns: 1,
         toolCalls: 1,
+        // The rows the tool returned are input the model is billed for.
+        toolResultChars: '[{"value":71.3}]'.length,
         ok: true,
       });
+      // Two model steps (the tool call, the answer) by the bill model.
+      expect(entry.usdShape).toBeCloseTo(0.0134 + 0.0056, 4);
       expect(entry.tokens).toEqual({
         textIn: 15_400,
         audioIn: 0,
