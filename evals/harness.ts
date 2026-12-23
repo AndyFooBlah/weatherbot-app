@@ -198,6 +198,13 @@ export interface SeriesSummary {
   highestAtUtc: string | null;
   highestBasis: string | null;
   hoursEstimated: number;
+  /** How the window divides for the house's outdoor weather; null for a
+   * sensor outside the best-estimate record. */
+  hoursWithValues: number | null;
+  hoursMissing: number | null;
+  /** True when more than an hour and a half of the window has no value at
+   * all: the points and the range cover only part of it. */
+  partial: boolean;
   /** Why the record gives nothing, when it withholds a reading. */
   note: string | null;
 }
@@ -257,6 +264,9 @@ export function splitSeries(rows: Array<Record<string, unknown>>): Series {
         highestAtUtc: strOrNull(x.highest_at_utc),
         highestBasis: strOrNull(x.highest_basis),
         hoursEstimated: Number(x.hours_estimated ?? 0),
+        hoursWithValues: numOrNull(x.hours_with_values),
+        hoursMissing: numOrNull(x.hours_missing),
+        partial: x.partial === true,
         note: strOrNull(x.note),
       });
     } else if (r.value !== null && r.value !== undefined) {
@@ -466,6 +476,24 @@ export async function truthAggOver(
   if (agg === 'min') return Math.min(...vals);
   if (agg === 'max') return Math.max(...vals);
   return vals[0]; // avg over one matched sensor
+}
+
+/** Whether summarize_period marks any matched row partial: more than an
+ * hour and a half of the window has no value at all (weatherbot#97). */
+export async function truthPeriodPartial(
+  transport: ToolTransport,
+  location: string,
+  measurementType: string,
+  when: string,
+): Promise<boolean> {
+  const range = resolveTimeTool(when);
+  const rows = await callRows(transport, 'summarize_period', {
+    location,
+    measurement_type: measurementType,
+    from_ts: range.start_utc,
+    to_ts: range.end_utc,
+  });
+  return rows.some((r) => r.partial === true);
 }
 
 /** Ground truth: every reading value in a natural-language window (the
@@ -700,6 +728,122 @@ export async function findEstimatedOutdoorDay(
     'no day with both measured and estimated outdoor hours in the last 35 ' +
       'days — re-seed the eval DB from prod (infra/07-seed-eval-db.sh)',
   );
+}
+
+// ─── Partial coverage (weatherbot#97, #98) ──────────────────────────────
+
+export interface PartialDay {
+  /** NLQ-ready local day label, e.g. "December 3". */
+  label: string;
+  /** The figures summarize_period gives for outdoor temperature over that
+   * day: they cover only the hours that have a value. */
+  low: number;
+  high: number;
+  avg: number;
+  hoursWithValues: number;
+  hoursMissing: number;
+}
+
+let cachedPartialDay: PartialDay | null = null;
+
+/** A recent local day whose outdoor temperature has hours with no value at
+ * all (no reading and no estimate), so that summarize_period marks its
+ * row partial. The eval seeder's fixture F8 puts one 20 days back; a real
+ * one in the snapshot can be nearer. Cached. */
+export async function findPartialOutdoorDay(
+  transport: ToolTransport,
+): Promise<PartialDay> {
+  if (cachedPartialDay) return cachedPartialDay;
+  for (let back = 2; back <= 35; back++) {
+    const d = new Date(Date.now() - back * 86_400_000);
+    const label = d.toLocaleDateString('en-US', {
+      month: 'long',
+      day: 'numeric',
+    });
+    const range = resolveTimeTool(label);
+    const rows = await callRows(transport, 'summarize_period', {
+      location: 'Outdoor',
+      measurement_type: 'temperature',
+      from_ts: range.start_utc,
+      to_ts: range.end_utc,
+    });
+    const row = rows.find((r) => r.partial === true);
+    if (!row) continue;
+    if (row.basis !== 'partial' || typeof row.coverage !== 'string') {
+      throw new Error(
+        `summarize_period marks ${label} partial but basis is ` +
+          `"${String(row.basis)}" and coverage is ${JSON.stringify(row.coverage)}`,
+      );
+    }
+    cachedPartialDay = {
+      label,
+      low: Number(row.min_value),
+      high: Number(row.max_value),
+      avg: Number(row.avg_value),
+      hoursWithValues: Number(row.hours_with_values),
+      hoursMissing: Number(row.hours_missing),
+    };
+    return cachedPartialDay;
+  }
+  throw new Error(
+    'no day in the last 35 whose outdoor temperature is partial. The eval ' +
+      'seeder (fixture F8) puts one 20 days back, and the eval toolbox must ' +
+      'return `partial`: re-seed (weatherbot/infra/07-seed-eval-db.sh) or ' +
+      'redeploy it (08-deploy-eval-toolbox.sh)',
+  );
+}
+
+export interface PartialRainMonth {
+  /** NLQ-ready month label, e.g. "February 2025". */
+  label: string;
+  inches: number;
+  hoursMissing: number;
+}
+
+export interface PartialRainMonths {
+  /** Rain fell, and many hours of the month have no rain data: the total
+   * is a floor. */
+  wet: PartialRainMonth;
+  /** No rain on record, and hours with no rain data: "none on record",
+   * never "at least zero". Null when the record has no such month. */
+  dry: PartialRainMonth | null;
+}
+
+let cachedPartialRainMonths: PartialRainMonths | null = null;
+
+/** Past months whose rainfall figure leaves hours out (rain_total's
+ * partial): the nearest one with rain and at least ten such hours, and the
+ * nearest with no rain on record. The record has a few such stretches from
+ * before the house had a gauge. One walk back over three years, cached. */
+export async function findPartialRainMonths(
+  transport: ToolTransport,
+): Promise<PartialRainMonths> {
+  if (cachedPartialRainMonths) return cachedPartialRainMonths;
+  const now = new Date();
+  let wet: PartialRainMonth | null = null;
+  let dry: PartialRainMonth | null = null;
+  for (let back = 1; back <= 36 && !(wet && dry); back++) {
+    const d = new Date(now.getFullYear(), now.getMonth() - back, 15);
+    const label = d.toLocaleDateString('en-US', {
+      month: 'long',
+      year: 'numeric',
+    });
+    const best = await bestRain(transport, label);
+    if (!best.partial || best.inches === null) continue;
+    const month = { label, inches: best.inches, hoursMissing: best.hoursMissing };
+    if (!wet && best.inches >= 0.05 && best.hoursMissing >= 10) wet = month;
+    if (!dry && best.inches < 0.005) dry = month;
+  }
+  if (!wet) {
+    throw new Error(
+      'no month in the last 36 with rain and ten or more hours of no rain ' +
+        'data: the record has filled its gaps, so this case needs a fixture ' +
+        '(or the eval toolbox does not return `partial` yet: ' +
+        'weatherbot/infra/08-deploy-eval-toolbox.sh)',
+    );
+  }
+  cachedPartialRainMonths = { wet, dry };
+  return cachedPartialRainMonths;
 }
 
 export interface EstimatedSeriesDay {
@@ -1090,6 +1234,9 @@ export interface BestRain {
   basis: 'measured' | 'estimated' | 'none';
   hoursEstimated: number;
   hoursMissing: number;
+  /** More than an hour and a half of the window has no gauge reading and
+   * no estimate: `inches` is a floor, not the total. */
+  partial: boolean;
   /** The gauge is silent now and the window reaches into the silence. */
   gaugeOffline: boolean;
   lastRainAt: string | null;
@@ -1127,6 +1274,7 @@ export async function bestRain(
     basis: String(row.basis) as BestRain['basis'],
     hoursEstimated: num(row.hours_estimated),
     hoursMissing: num(row.hours_missing),
+    partial: row.partial === true,
     gaugeOffline: row.gauge_offline === true,
     lastRainAt: iso(row.last_rain_at),
     lastRainBasis:
