@@ -173,17 +173,68 @@ export function usdOfTokens(t: TokenTotals, model: string): number {
 
 export type SpendKind = 'live' | 'judge';
 
-/** What a conversation counts for when its token estimate is lower: the
- * average measured from a bill (2026-12-22, about 400 corpus
- * conversations on the model of that day). The token estimate has not yet been
- * checked against a bill; until it has, the ledger never counts a
- * conversation for less than this. */
-export const LIVE_FLOOR_USD = 0.025;
+/** What a conversation costs by the bill, from its shape alone. Fitted on
+ * 2026-12-22 to one morning's bill, hour by hour (about 1,800 conversations
+ * and 6,300 model steps on the model of that day): it reproduced the six
+ * hours' total within 2% and each hour within 9%.
+ *
+ * A model step is one answer from the model: a tool call or a spoken reply,
+ * so a conversation has as many steps as user turns plus tool calls. Every
+ * step reads the system instruction and the tool list again (about 15,000
+ * tokens). The first read of a session is at the full price; later ones are
+ * mostly cached, but what was added since the last step is not.
+ *
+ * Tool results are read at the full price the first time. The rate below is
+ * the uncached text price at three characters to a token, which is what the
+ * bill showed for rows of readings. */
+export const BILL_MODEL = {
+  fittedOn: '2026-12-22',
+  /** Opening a session: the first read of the prompt and the tool list,
+   * and the first step's output. */
+  openUsd: 0.0134,
+  /** Each further step: a tool call, or a later turn's answer. */
+  stepUsd: 0.0056,
+  /** Tool results sent to the model, per character. */
+  toolResultUsdPerChar: 0.25 / 1_000_000,
+} as const;
+
+/** The steps assumed for an entry that does not say: one turn, two tool
+ * calls, the commonest shape in the corpus. */
+const USUAL_STEPS = 3;
+
+export interface ConversationShape {
+  turns?: number;
+  toolCalls?: number;
+  /** Characters of tool results sent to the model. */
+  toolResultChars?: number;
+}
+
+/** The bill model's figure for one conversation. The ledger never counts
+ * a conversation for less: the token estimate has not yet been checked
+ * against a bill, and a usage report that goes missing would otherwise
+ * make a conversation look free. */
+export function billModelUsd(shape: ConversationShape = {}): number {
+  const steps =
+    shape.turns === undefined && shape.toolCalls === undefined
+      ? USUAL_STEPS
+      : (shape.turns ?? 0) + (shape.toolCalls ?? 0);
+  return (
+    BILL_MODEL.openUsd +
+    BILL_MODEL.stepUsd * Math.max(0, steps - 1) +
+    BILL_MODEL.toolResultUsdPerChar * (shape.toolResultChars ?? 0)
+  );
+}
+
+/** The bill's average over that morning's mix (one-turn questions, two-
+ * and three-turn follow-ups, one conversation in four with a chart): what
+ * a batch is costed at before the ledger has conversations of its own. */
+export const LIVE_AVERAGE_USD = 0.035;
 export const JUDGE_FLOOR_USD = 0.001;
 
-/** Room the budget must still have for the next call to start: a
- * conversation that draws a chart costs about twice the average. */
-export const RESERVE_USD: Record<SpendKind, number> = { live: 0.06, judge: 0.005 };
+/** Room the budget must still have for the next call to start. The
+ * dearest conversation in the corpus draws a chart and takes a follow-up:
+ * about $0.07 by the bill. */
+export const RESERVE_USD: Record<SpendKind, number> = { live: 0.1, judge: 0.005 };
 
 export interface LedgerEntry {
   /** UTC, ISO 8601. */
@@ -196,13 +247,18 @@ export interface LedgerEntry {
   run: string;
   turns?: number;
   toolCalls?: number;
+  /** Characters of tool results sent to the model. */
+  toolResultChars?: number;
   ms?: number;
   /** False when the conversation threw; it was billed all the same. */
   ok: boolean;
   tokens: TokenTotals;
   /** The estimate from tokens and list prices alone. */
   usdTokens: number;
-  /** What the ledger counts: the token estimate, or the floor if higher. */
+  /** The estimate from the conversation's shape alone (the bill model).
+   * Absent on entries written before 2026-12-23 and on judge calls. */
+  usdShape?: number;
+  /** What the ledger counts: the larger of the two estimates. */
   usd: number;
 }
 
@@ -214,8 +270,8 @@ export interface Budget {
   note: string;
 }
 
-export function countedUsd(kind: SpendKind, usdTokens: number): number {
-  const floor = kind === 'live' ? LIVE_FLOOR_USD : JUDGE_FLOOR_USD;
+export function countedUsd(kind: SpendKind, usdTokens: number, shape: ConversationShape = {}): number {
+  const floor = kind === 'live' ? billModelUsd(shape) : JUDGE_FLOOR_USD;
   return Math.max(usdTokens, floor);
 }
 
@@ -250,7 +306,7 @@ export interface SpendSummary {
   /** Spending since the budget began; null when there is no budget. */
   budget: { approvedUsd: number; spentUsd: number; leftUsd: number; since: string; note: string } | null;
   /** Average counted cost of the last conversations (up to 100), or the
-   * floor when the ledger has none. */
+   * bill's average when the ledger has none. */
   averageLiveUsd: number;
 }
 
@@ -275,7 +331,7 @@ export function summarize(entries: LedgerEntry[], budget: Budget | null, now: Da
           note: budget.note,
         }
       : null,
-    averageLiveUsd: recent.length ? sumUsd(recent) / recent.length : LIVE_FLOOR_USD,
+    averageLiveUsd: recent.length ? sumUsd(recent) / recent.length : LIVE_AVERAGE_USD,
   };
 }
 
@@ -293,7 +349,7 @@ export function formatSummary(s: SpendSummary): string {
     lines.push(
       `budget: ${dollars(s.budget.spentUsd)} spent of ${dollars(s.budget.approvedUsd)} ` +
         `(${s.budget.note}); ${dollars(Math.max(0, s.budget.leftUsd))} left, ` +
-        `room for about ${fits} more conversations`,
+        `room for about ${fits} more ${fits === 1 ? 'conversation' : 'conversations'}`,
     );
   } else {
     lines.push('budget: none set, so no eval conversation will start');
@@ -335,7 +391,15 @@ export interface RunTotals {
   failed: number;
   judgeCalls: number;
   tokens: TokenTotals;
+  /** What the ledger counts: for each call, the larger estimate. */
   usd: number;
+  /** The conversations by tokens and list prices alone. */
+  usdTokens: number;
+  /** The conversations by their shape alone (the bill model). */
+  usdShape: number;
+  /** Model steps: user turns plus tool calls. */
+  steps: number;
+  toolResultChars: number;
 }
 
 export function runTotals(entries: LedgerEntry[]): RunTotals {
@@ -346,6 +410,10 @@ export function runTotals(entries: LedgerEntry[]): RunTotals {
     judgeCalls: entries.length - live.length,
     tokens: entries.reduce((t, e) => addTokens(t, e.tokens), emptyTokens()),
     usd: sumUsd(entries),
+    usdTokens: live.reduce((n, e) => n + e.usdTokens, 0),
+    usdShape: live.reduce((n, e) => n + (e.usdShape ?? billModelUsd(e)), 0),
+    steps: live.reduce((n, e) => n + (e.turns ?? 0) + (e.toolCalls ?? 0), 0),
+    toolResultChars: live.reduce((n, e) => n + (e.toolResultChars ?? 0), 0),
   };
 }
 
@@ -354,12 +422,16 @@ export function formatRun(t: RunTotals, what = 'this run'): string {
   return (
     `${what}: ${plural(t.conversations, 'conversation')}${failed}, ${plural(t.judgeCalls, 'judge call')}, ` +
     `estimated ${dollars(t.usd)}\n` +
-    `  tokens: ${formatTokens(t.tokens)} (list prices checked ${PRICES_CHECKED_ON})`
+    `  tokens: ${formatTokens(t.tokens)} (list prices checked ${PRICES_CHECKED_ON})\n` +
+    `  conversations two ways: ${dollars(t.usdTokens)} by tokens, ${dollars(t.usdShape)} by shape ` +
+    `(${plural(t.steps, 'model step')}, ${count(t.toolResultChars)} characters of tool results; ` +
+    `fitted to the bill of ${BILL_MODEL.fittedOn})`
   );
 }
 
 /** What a batch is expected to cost, worked out before its first
- * conversation. A guide, not a bill: retries and charts cost more. */
+ * conversation. A guide, not a bill: retries, follow-up turns and charts
+ * cost more than the average. */
 export interface BatchEstimate {
   conversations: number;
   perConversationUsd: number;
@@ -434,11 +506,24 @@ export function assertRoom(entries: LedgerEntry[], budget: Budget | null, kind: 
   }
 }
 
+/** The two estimates for a call, and the one the ledger counts. */
+function priced(
+  partial: Omit<LedgerEntry, 'at' | 'run' | 'usdTokens' | 'usdShape' | 'usd'>,
+): Pick<LedgerEntry, 'usdTokens' | 'usdShape' | 'usd'> {
+  const round = (n: number) => Number(n.toFixed(6));
+  const usdTokens = usdOfTokens(partial.tokens, partial.model);
+  return {
+    usdTokens: round(usdTokens),
+    ...(partial.kind === 'live' ? { usdShape: round(billModelUsd(partial)) } : {}),
+    usd: round(countedUsd(partial.kind, usdTokens, partial)),
+  };
+}
+
 export interface SpendGuard {
   /** Throws BudgetError when the next call does not fit in the budget. */
   check(kind: SpendKind): void;
   /** Write down a call that was made. Never throws. */
-  record(entry: Omit<LedgerEntry, 'at' | 'run' | 'usdTokens' | 'usd'>): LedgerEntry;
+  record(entry: Omit<LedgerEntry, 'at' | 'run' | 'usdTokens' | 'usdShape' | 'usd'>): LedgerEntry;
   /** The totals as of now. */
   summary(): SpendSummary;
   /** What this process has spent so far. */
@@ -499,13 +584,11 @@ export function ledgerSpend(opts: LedgerSpendOptions = {}): SpendGuard {
       assertRoom(readLedger(dir), readBudget(dir, env), kind);
     },
     record(partial) {
-      const usdTokens = usdOfTokens(partial.tokens, partial.model);
       const entry: LedgerEntry = {
         at: now().toISOString(),
         run: runId,
         ...partial,
-        usdTokens: Number(usdTokens.toFixed(6)),
-        usd: Number(countedUsd(partial.kind, usdTokens).toFixed(6)),
+        ...priced(partial),
       };
       try {
         mkdirSync(dir, { recursive: true });
@@ -538,13 +621,11 @@ export function memorySpend(
       assertRoom(entries, budget, kind);
     },
     record(partial) {
-      const usdTokens = usdOfTokens(partial.tokens, partial.model);
       const entry: LedgerEntry = {
         at: now().toISOString(),
         run: 'test',
         ...partial,
-        usdTokens,
-        usd: countedUsd(partial.kind, usdTokens),
+        ...priced(partial),
       };
       entries.push(entry);
       return entry;
