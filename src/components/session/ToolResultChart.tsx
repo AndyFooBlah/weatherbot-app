@@ -7,7 +7,8 @@
 // can keep the JSON inline.
 
 import {
-  LineChart,
+  ComposedChart,
+  Area,
   Line,
   BarChart,
   Bar,
@@ -327,9 +328,18 @@ function TimeSeriesChart({ data, forcedMetric, labelOverride }: TimeSeriesChartP
   // points) has no time and no value and drops out here. An hour the
   // best-estimate record filled in is one point; on this time axis it is
   // a stretch of line at the hour's value.
-  const points = thinByTime(toChartPoints(data, xField, yField));
+  //
+  // For a long window the points are buckets with their lowest and
+  // highest: the range is shaded behind the line, so a day's high and low
+  // are on a week's chart. A gust bucket has a highest only, and its value
+  // is already that peak, so its line is the peaks.
+  const points = thinByTime(toChartPoints(data, xField, yField)).map((p) => ({
+    ...p,
+    range: p.lo !== undefined && p.hi !== undefined ? [p.lo, p.hi] : undefined,
+  }));
 
   if (points.length < 2) return null;
+  const hasRange = points.some((p) => p.range !== undefined);
 
   const spanMs = points[points.length - 1].t - points[0].t;
   const tickFormatter = makeTimeFormatter(spanMs);
@@ -339,7 +349,7 @@ function TimeSeriesChart({ data, forcedMetric, labelOverride }: TimeSeriesChartP
     <div className="mt-2">
       <div className="text-[10px] text-slate-500 mb-1">{label}</div>
       <ResponsiveContainer width="100%" height={180}>
-        <LineChart
+        <ComposedChart
           data={points}
           margin={{ top: 4, right: 8, left: 0, bottom: 4 }}
         >
@@ -370,13 +380,28 @@ function TimeSeriesChart({ data, forcedMetric, labelOverride }: TimeSeriesChartP
                 minute: '2-digit',
               })
             }
-            formatter={(value) => [value, label]}
+            formatter={(value, name) =>
+              Array.isArray(value)
+                ? [`${value[0]} to ${value[1]}`, 'lowest to highest']
+                : [value, name === 'v' ? label : String(name)]
+            }
             contentStyle={{
               fontSize: '11px',
               borderRadius: '6px',
               border: '1px solid #e2e8f0',
             }}
           />
+          {hasRange && (
+            <Area
+              type="monotone"
+              dataKey="range"
+              stroke="none"
+              fill={PRIMARY}
+              fillOpacity={0.18}
+              isAnimationActive={false}
+              connectNulls={false}
+            />
+          )}
           <Line
             type="monotone"
             dataKey="v"
@@ -385,7 +410,7 @@ function TimeSeriesChart({ data, forcedMetric, labelOverride }: TimeSeriesChartP
             dot={false}
             isAnimationActive={false}
           />
-        </LineChart>
+        </ComposedChart>
       </ResponsiveContainer>
     </div>
   );

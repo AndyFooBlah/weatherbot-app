@@ -188,6 +188,9 @@ export interface SeriesSummary {
   truncated: boolean;
   /** Cut short: how many hours of the window's END the points cover. */
   hoursReturned: number | null;
+  /** Set when the points are BUCKETS (a long window asked for with
+   * max_points): how many hours each one stands for. Null for readings. */
+  bucketHours: number | null;
   lowest: number | null;
   lowestAtUtc: string | null;
   lowestBasis: string | null;
@@ -207,6 +210,9 @@ export interface SeriesPoint {
   /** Set on an hour the record estimated: that hour's lowest and highest. */
   minInHour: number | null;
   maxInHour: number | null;
+  /** Set on a bucket: its length, and the lowest and highest within it
+   * (a gust bucket has no lowest). Null on a reading. */
+  bucket: { hours: number; low: number | null; high: number | null } | null;
 }
 
 export interface Series {
@@ -218,6 +224,13 @@ const numOrNull = (v: unknown): number | null =>
   v === null || v === undefined || v === '' ? null : Number(v);
 const strOrNull = (v: unknown): string | null =>
   v === null || v === undefined ? null : String(v);
+
+function bucketOf(v: unknown): SeriesPoint['bucket'] {
+  const raw = typeof v === 'string' ? JSON.parse(v) : v;
+  if (raw === null || raw === undefined || typeof raw !== 'object') return null;
+  const b = raw as Record<string, unknown>;
+  return { hours: Number(b.hours), low: numOrNull(b.low), high: numOrNull(b.high) };
+}
 
 /** Split a result of observations_in_range into its summary rows and its
  * points. A summary row is told by its null observed_at. */
@@ -236,6 +249,7 @@ export function splitSeries(rows: Array<Record<string, unknown>>): Series {
         pointsReturned: Number(x.points_returned ?? 0),
         truncated: x.truncated === true,
         hoursReturned: numOrNull(x.hours_returned),
+        bucketHours: numOrNull(x.bucket_hours),
         lowest: numOrNull(x.lowest),
         lowestAtUtc: strOrNull(x.lowest_at_utc),
         lowestBasis: strOrNull(x.lowest_basis),
@@ -253,6 +267,7 @@ export function splitSeries(rows: Array<Record<string, unknown>>): Series {
         basis: String(r.basis),
         minInHour: numOrNull(r.min_in_hour),
         maxInHour: numOrNull(r.max_in_hour),
+        bucket: bucketOf(r.bucket),
       });
     }
   }
