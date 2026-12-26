@@ -552,10 +552,11 @@ export function allArgsOf(
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { defaultSpend, emptyTokens, type SpendGuard } from './spend';
 
-/** Judge model per the model-class table (medium batch task → Flash).
- * Verify the current id against https://ai.google.dev/gemini-api/docs/models
- * when bumping. */
-export const JUDGE_MODEL = 'gemini-3-flash-preview';
+/** Judge model: Gemini Helium, the owner's choice for cheap tasks (2026-12-26:
+ * Gemini 4-generation models everywhere except Live audio, which stays on
+ * WEATHERBOT_LIVE_MODEL). Verify the current id against
+ * https://aistudio.google.com/docs/models when bumping. */
+export const JUDGE_MODEL = 'gemini-helium';
 
 let judge: ChatGoogleGenerativeAI | null = null;
 

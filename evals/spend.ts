@@ -47,9 +47,12 @@ export interface ModelPrice {
   cachedAudioIn?: number;
 }
 
-/** The judge's price, read from a bill of December 2026. Its key must stay
- * equal to JUDGE_MODEL in harness.ts (spend.test.ts checks). */
-const JUDGE_PRICE: ModelPrice = { textIn: 0.5, audioIn: 1.0, textOut: 3.0, audioOut: 3.0 };
+/** The judge's price: gemini-helium's paid-tier list price, read from
+ * https://aistudio.google.com/docs/pricing on 2026-12-26 ($1.50 in, $7.50 out
+ * per 1M tokens, thinking billed as output). The judge sends no audio, so the
+ * audio fields repeat the text prices. Its key must stay equal to JUDGE_MODEL
+ * in harness.ts (spend.test.ts checks). */
+const JUDGE_PRICE: ModelPrice = { textIn: 1.5, audioIn: 1.5, textOut: 7.5, audioOut: 7.5 };
 
 /** The day the Live model's prices were last read from the provider's
  * pricing page. Printed with every run's estimate. */
@@ -59,7 +62,7 @@ export const PRICES_CHECKED_ON = WEATHERBOT_LIVE_MODEL_PRICE_CHECKED_ON;
  * one file that may name it. */
 export const PRICES: Record<string, ModelPrice> = {
   [WEATHERBOT_LIVE_MODEL]: WEATHERBOT_LIVE_MODEL_PRICE,
-  'gemini-3-flash-preview': JUDGE_PRICE,
+  'gemini-helium': JUDGE_PRICE,
 };
 
 /** Any other model is priced at the Live list prices with no cache
